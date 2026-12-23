@@ -14,3 +14,7 @@
 - [xnetter.md](documentation/xnetter.md)
 - [xrd-host-sysctl.md](documentation/xrd-host-sysctl.md)
 
+
+# License
+
+[MIT](LICENSE)
