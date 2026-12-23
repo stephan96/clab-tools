@@ -88,9 +88,10 @@ KINDS = {
         "show": "display interface brief",
         "iface_re": r"^((?:Gigabit)?Ethernet[\d/.]+)",
         "enable": ["interface {iface}", "undo shutdown", "description {iface} - tbc", "quit"],
-        # VRP rejects `lldp disable` if it is already set, hence the `undo` first.
-        # Both go into the same commit, so LLDP does not come up in between.
-        "lldp": ["interface {mgmt}", "undo lldp disable", "lldp disable", "quit", "lldp enable"],
+        # VRP rejects both interface commands if LLDP is not enabled globally, and
+        # `lldp disable` if it is already set, hence the `undo` first. All go into the
+        # same commit, so LLDP does not come up on the management port in between.
+        "lldp": ["lldp enable", "interface {mgmt}", "undo lldp disable", "lldp disable", "quit"],
     },
     "juniper_vjunosrouter": {
         "mgmt": "fxp0",
