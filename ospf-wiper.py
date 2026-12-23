@@ -36,7 +36,8 @@ What is removed
 | Nokia SR Linux    | `protocols ospf` in all network-instances                          |
 
 In addition the helpers that ospf-wizard.py creates for the loopback: the route
-policy `OSPF-LOOPBACK0` and on Juniper the routing instances `OSPF-<id>`.
+policy `OSPF-LOOPBACK0` and on Juniper the routing instances and rib-groups `OSPF-<id>`
+and the rib-group `OSPF-LOOPBACK0`.
 
 What is kept
 ------------
@@ -138,6 +139,12 @@ def wipe_junos(config: str) -> tuple:
             commands.append(f"delete routing-instances {instance}")
         else:
             commands.append(f"delete routing-instances {instance} protocols ospf")
+    if "set routing-options interface-routes rib-group inet OSPF-LOOPBACK0" in config:
+        commands.append("delete routing-options interface-routes rib-group inet")
+    rib_groups = re.findall(
+        r"^set routing-options rib-groups (OSPF-(?:\d+|LOOPBACK0)) ", config, re.MULTILINE
+    )
+    commands += [f"delete routing-options rib-groups {group}" for group in unique(rib_groups)]
     if "set policy-options policy-statement OSPF-LOOPBACK0 " in config:
         commands.append("delete policy-options policy-statement OSPF-LOOPBACK0")
     return processes, commands

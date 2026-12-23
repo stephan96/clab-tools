@@ -80,7 +80,8 @@ others (external route) with the route policy OSPF-LOOPBACK0.
 PLATFORM SPECIFICS
 ------------------
 - Juniper: the lowest process is `protocols ospf`, any other is a routing instance
-  `OSPF-<process>` of the type no-forwarding, which shares the default routing table
+  `OSPF-<process>` of the type no-forwarding. Rib-groups copy its routes to the default
+  routing table, and the loopback to the instance
 - Nokia SR Linux: OSPF instance `<process>` in network-instance `default`. Only one
   process is possible there. A node that needs more, e.g. `a1` in the table above, is
   reported and not configured
@@ -233,9 +234,21 @@ KINDS = {
             "set policy-options policy-statement OSPF-LOOPBACK0 term 1 from protocol direct",
             "set policy-options policy-statement OSPF-LOOPBACK0 term 1 from interface lo0.0",
             "set policy-options policy-statement OSPF-LOOPBACK0 term 1 then accept",
+            "set policy-options policy-statement OSPF-LOOPBACK0 term 2 then reject",
             "set routing-instances OSPF-{pid} instance-type no-forwarding",
             "set routing-instances OSPF-{pid} routing-options router-id {rid}",
             "set {ospf} export OSPF-LOOPBACK0",
+            # An instance has its own routing table: copy its routes to the default
+            # table, and the loopback from there to the instance to announce it
+            "set routing-options rib-groups OSPF-{pid} import-rib OSPF-{pid}.inet.0",
+            "set routing-options rib-groups OSPF-{pid} import-rib inet.0",
+            "set routing-instances OSPF-{pid} routing-options interface-routes"
+            " rib-group inet OSPF-{pid}",
+            "set {ospf} rib-group OSPF-{pid}",
+            "set routing-options rib-groups OSPF-LOOPBACK0 import-rib inet.0",
+            "set routing-options rib-groups OSPF-LOOPBACK0 import-rib OSPF-{pid}.inet.0",
+            "set routing-options rib-groups OSPF-LOOPBACK0 import-policy OSPF-LOOPBACK0",
+            "set routing-options interface-routes rib-group inet OSPF-LOOPBACK0",
         ],
         "link": ["set {ospf} area {area} interface {iface}.0 interface-type p2p"],
         # An instance needs to own its interfaces

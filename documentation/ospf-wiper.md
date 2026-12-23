@@ -34,7 +34,8 @@ What is removed
 | Nokia SR Linux    | `protocols ospf` in all network-instances                          |
 
 In addition the helpers that ospf-wizard.py creates for the loopback: the route
-policy `OSPF-LOOPBACK0` and on Juniper the routing instances `OSPF-<id>`.
+policy `OSPF-LOOPBACK0` and on Juniper the routing instances and rib-groups `OSPF-<id>`
+and the rib-group `OSPF-LOOPBACK0`.
 
 What is kept
 ------------
