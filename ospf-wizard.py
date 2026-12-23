@@ -3,450 +3,259 @@
 ospf-wizard.py
 ==============
 
-Automates OSPF configuration for Cisco XRd routers in a Containerlab lab.
+Automates OSPF (OSPFv2, IPv4) configuration for the routers of a Containerlab lab.
 
 OVERVIEW
 --------
-- Reads Loopback0 IPv4 from device configuration (used as router-id).
-- Configures OSPF processes per router role.
-- Loopback0 is configured as passive in all OSPF processes.
-- Enables OSPF on router-to-router links according to predefined rules.
-- Commits configuration and exits.
+- Reads the loopback IPv4 address from each device (used as router-id).
+- Reads the links from the Containerlab topology, LLDP is not needed.
+- Configures OSPF processes per link, depending on the router categories.
+- Announces the loopback in all OSPF processes of a router.
+- Configures the links as point-to-point.
+- Shows the plan and asks for confirmation before anything is changed.
+- Commits and/or saves the configuration.
 
-ROUTER ROLE CLASSIFICATION
---------------------------
-- ce : Customer Edge routers (name starts with "CE")
-- ch : Core/HQ routers (name starts with "ch")
-- cc : Core/Compute routers (name starts with "cc")
-- cr : Core Route Reflector routers (name starts with "cr")
-- sa : Service/Aggregation routers (name starts with "sa")
-- dh : Distribution High routers (name starts with "dh")
-- ds : Distribution Secondary routers (name starts with "ds")
-- ah : Aggregation/Hybrid routers (name starts with "ah")
-- as : Access routers (name starts with "as")
-- core : Generic core routers (name starts with "c" or "s" not matched above)
-- d : Generic distribution routers (name starts with "d")
-- other : Routers with unknown role (any other name pattern)
+SUPPORTED KINDS
+---------------
+cisco_xrd, cisco_c8000v, cisco_csr1000v, cisco_vios, huawei_vrp,
+juniper_vjunosrouter, nokia_srlinux
 
-OSPF PROCESS ALLOCATION
------------------------
-- cc, cr, sa, core : OSPF process 1
-- ch : OSPF processes 1 and 10
-- dh, ds : OSPF process 10
-- ah : OSPF processes 10 and 100
-- as : OSPF process 100
-- ce : no OSPF process
-- other : no OSPF process (unless overridden with force_all option)
+Nodes of any other kind are skipped, and so are the links to them.
 
-LOOPBACK0 CONFIGURATION
------------------------
-- Loopback0 interface is always included in OSPF processes.
-- Configured as passive.
-- Router-ID is set to Loopback0 IPv4 address.
+ROUTER CATEGORIES
+-----------------
+The same names as in loop-the-loop.py. The category depends on the beginning of the
+node name in the *.clab.yml (upper/lower case matters). `clab-srv6-lab-crr1` is the
+node `crr1`.
+
+| Name       | Category              |
+|------------|-----------------------|
+| `crr*`     | Core route reflectors |
+| `c*`       | Core routers          |
+| `s*`       | Service routers       |
+| `d*`       | Distribution routers  |
+| `a*`       | Access routers        |
+| `ce*`      | Customer routers      |
+| all others | other                 |
 
 LINK-TO-OSPF RULES
 ------------------
-All rules assume link endpoints are parsed as (local_node:local_iface, neighbor_node:neighbor_iface):
+| Link between                              | OSPF process | Area                   |
+|-------------------------------------------|--------------|------------------------|
+| `crr*`, `c*`, `s*` and `crr*`, `c*`, `s*` | 1            | OSPF_AREA_CORE         |
+| `crr*`, `c*` and `d*`                     | 10           | OSPF_AREA_DISTRIBUTION |
+| `d*` and `d*`                             | 10           | OSPF_AREA_DISTRIBUTION |
+| `d*` and `a*`                             | 10           | OSPF_AREA_DISTRIBUTION |
+| `a*` and `a*`                             | 100          | OSPF_AREA_ACCESS       |
+| anything else, e.g. `ce*`                 | no OSPF      |                        |
 
-1. Core & Service Links
-   - Links between all "c" and "s" routers: process 1, area OSPF_AREA_CORE
-   - Links between ch routers:
-       - If interface ends with 0/0/0/0: process 1, area OSPF_AREA_CORE
-       - Otherwise: process 10, area OSPF_AREA_DISTRIBUTION
-   - Links between c and d routers: process 10, area OSPF_AREA_DISTRIBUTION
+A router runs the processes of its links. Examples:
 
-2. Distribution & Aggregation Links
-   - Between all d routers and between d and ah routers: process 10, area OSPF_AREA_DISTRIBUTION
+| Router | Links to   | OSPF processes                        |
+|--------|------------|---------------------------------------|
+| `c1`   | `c2`       | 1                                     |
+| `c2`   | `c1`, `d1` | 1 (link to `c1`), 10 (link to `d1`)   |
+| `d1`   | `c2`, `a1` | 10                                    |
+| `a1`   | `d1`, `a2` | 10 (link to `d1`), 100 (link to `a2`) |
+| `ce1`  | `a1`       | none                                  |
 
-3. Access & Aggregation Links
-   - Between all a routers and between ah and a routers: process 100, area OSPF_AREA_ACCESS
-   - Special case between ahrg and ahrb:
-       - First link: process 10, area 0.0.0.10
-       - Second link: process 100, area OSPF_AREA_ACCESS
+There is no redistribution between the processes, except for the own loopback.
 
-4. CE Links
-   - Links involving CE routers are ignored (no OSPF)
+FULL FALLBACK
+-------------
+Process 1 / area OSPF_AREA_CORE on all routers and links, whatever their names are.
+Either selected at the start (mode b), or offered in mode a if no router matches a
+category.
 
-5. Fallback Option
-   - If *all* routers are classified as "other" and user agrees, process 1 / area 0 is applied to all routers and links.
+LOOPBACK
+--------
+The loopback has to be configured before, see loop-the-loop.py. A router without a
+loopback IPv4 address is reported and not configured.
 
-DEBUGGING
----------
-- Set `DEBUG = True` at the top of the script to enable detailed link parsing output.
-- LLDP neighbor parsing is used to detect router-to-router links dynamically.
+Cisco IOS-XR has the loopback as passive interface in every process. On the other
+platforms an interface can only be in one process. There the
+loopback is a passive interface in the lowest process and is redistributed into the
+others (external route) with the route policy OSPF-LOOPBACK0.
+
+PLATFORM SPECIFICS
+------------------
+- Juniper: the lowest process is `protocols ospf`, any other is a routing instance
+  `OSPF-<process>` of the type no-forwarding, which shares the default routing table
+- Nokia SR Linux: OSPF instance `<process>` in network-instance `default`. Only one
+  process is possible there. A node that needs more, e.g. `a1` in the table above, is
+  reported and not configured
+
+EXISTING OSPF CONFIGURATION
+---------------------------
+The script only adds configuration. Running it again without changes is fine. If the
+categories, the links or the mode have changed, remove the old OSPF configuration
+first. Otherwise leftovers stay active.
 
 USAGE
 -----
-1. Ensure containerlab lab is deployed.
-2. Run script:
+1. Ensure the containerlab lab is deployed and has addresses:
+   noshutter.py, xnetter.py, loop-the-loop.py
+2. Run the script inside the Containerlab lab directory:
     $ ./ospf-wizard.py
-3. Follow prompt if all routers are "other" to force OSPF on all devices.
+3. Choose the mode, check the plan and confirm.
+
+A node that fails is reported and does not stop the others. The exit code is 1 if
+any node failed.
+
+REQUIREMENTS
+------------
+- Python 3.8+
+- Scrapli (`pip install scrapli scrapli-community`)
+- PyYAML (`pip install pyyaml`)
+- Containerlab installed and working
+- `clab_common.py` in the same directory
 
 AUTHOR
 ------
 Stephan
 """
 
-import subprocess
-import json
 import ipaddress
-import re
-from scrapli import Scrapli
 import sys
-import time
-import threading
-import itertools
+from concurrent.futures import ThreadPoolExecutor
 
-DEBUG = False  # set to True or False to enable or suppress debug output
+from clab_common import (
+    PLATFORMS,
+    categorize_router,
+    configure_nodes,
+    connect,
+    device_interface,
+    lab_directory,
+    load_credentials,
+    load_topology,
+    loopback_addresses,
+    run_containerlab_inspect,
+)
 
 # Define Areas to be used per network region
 OSPF_AREA_CORE = "0.0.0.0"
 OSPF_AREA_DISTRIBUTION = "0.0.0.0"
 OSPF_AREA_ACCESS = "0.0.0.0"
 
+# OSPF process -> area
+AREAS = {1: OSPF_AREA_CORE, 10: OSPF_AREA_DISTRIBUTION, 100: OSPF_AREA_ACCESS}
 
-# ---------------- Containerlab ----------------
+# Categories at both ends of a link -> OSPF process, in any order
+LINK_PROCESS = {
+    ("crr", "crr"): 1,
+    ("crr", "c"): 1,
+    ("crr", "s"): 1,
+    ("c", "c"): 1,
+    ("c", "s"): 1,
+    ("s", "s"): 1,
+    ("crr", "d"): 10,
+    ("c", "d"): 10,
+    ("d", "d"): 10,
+    ("d", "a"): 10,
+    ("a", "a"): 100,
+}
 
-def run_containerlab_inspect() -> dict:
-    result = subprocess.run(
-        ["containerlab", "inspect", "-f", "json"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return json.loads(result.stdout)
+# Configuration commands per platform.
+# `process`       for each OSPF process, with {pid}, {area}, {rid}
+# `loopback`      for the lowest process: loopback as passive interface
+# `more_loopback` for all other processes: redistribute the loopback
+# `link`          for each link, with {pid}, {area}, {iface}
+# `more_link`     for each link that is not in the lowest process, before `link`
+# {ospf} is the configuration path of the process on Juniper. Platforms without
+# `loopback` have it in every process as part of `process`.
+# `single_process` marks platforms that can only run one process.
+CISCO_IOS = {
+    "process": ["router ospf {pid}", "router-id {rid}"],
+    "loopback": [
+        "passive-interface Loopback0",
+        "interface Loopback0",
+        "ip ospf {pid} area {area}",
+    ],
+    "more_loopback": [
+        "redistribute connected subnets route-map OSPF-LOOPBACK0",
+        "route-map OSPF-LOOPBACK0 permit 10",
+        "match interface Loopback0",
+    ],
+    "link": [
+        "interface {iface}",
+        "ip ospf network point-to-point",
+        "ip ospf {pid} area {area}",
+    ],
+}
 
-
-# ---------------- Role classification ----------------
-
-def get_router_role(name: str) -> str:
-    if name.startswith("CE"):
-        return "ce"
-    if name.startswith("ch"):
-        return "ch"
-    if name.startswith("cc"):
-        return "cc"
-    if name.startswith("cr"):
-        return "cr"
-    if name.startswith("sa"):
-        return "sa"
-    if name.startswith("dh"):
-        return "dh"
-    if name.startswith("ds"):
-        return "ds"
-    if name.startswith("ah"):
-        return "ah"
-    #if name.startswith("ahrb"):
-    #    return "ahrb"
-    if name.startswith("as"):
-        return "as"
-    if name.startswith("c") or name.startswith("s"):
-        return "core"
-    if name.startswith("d"):
-        return "d"
-    return "other"
-
-
-def ospf_processes_for_role(role: str) -> list:
-    if role in ("cc", "cr", "sa", "core"):
-        return [1]
-    if role == "ch":
-        return [1, 10]
-    if role in ("dh", "ds"):
-        return [10]
-    if role == "ah":
-    #if role == ("ahrg", "ahrb"):
-        return [10, 100]
-    if role == "as":
-        return [100]
-    return []  # CE and others → no OSPF unless override
-
-
-link_count_tracker = {}
-
-def link_to_ospf_bak2(endpoints: list) -> tuple[int, str] | None:
-    n1, i1 = endpoints[0].split(":")
-    n2, i2 = endpoints[1].split(":")
-
-    # CE routers never OSPF
-    if n1.startswith("CE") or n2.startswith("CE"):
-        return None
-
-    # Special dual-link case
-    if (("ahrb" in n1 and "ahrg" in n2) or ("ahrb" in n2 and "ahrg" in n1)):
-        pair_key = tuple(sorted([n1, n2]))
-        count = link_count_tracker.get(pair_key, 0)
-        link_count_tracker[pair_key] = count + 1
-        if count == 0:
-            return (10, OSPF_AREA_DISTRIBUTION)
-        else:
-            return (100, OSPF_AREA_ACCESS)
-
-    # Core–Core
-    if (n1[0] in "cs") and (n2[0] in "cs"):
-        return (1, OSPF_AREA_CORE)
-
-    # ch–ch dual process
-    if n1.startswith("ch") and n2.startswith("ch"):
-        if i1.endswith("0/0/0/0") or i2.endswith("0/0/0/0"):
-            return (1, OSPF_AREA_CORE)
-        else:
-            return (10, OSPF_AREA_DISTRIBUTION)
-
-    # c–d and d–d links
-    if (n1.startswith("c") and n2.startswith("d")) or (n2.startswith("c") and n1.startswith("d")) or (n1.startswith("d") and n2.startswith("d")):
-        return (10, OSPF_AREA_DISTRIBUTION)
-
-    # a–a, ah–a, ah–ah links
-    if (n1.startswith("a") and n2.startswith("a")) or \
-       (n1.startswith("ah") and n2.startswith("a")) or \
-       (n2.startswith("ah") and n1.startswith("a")):
-        return (100, OSPF_AREA_ACCESS)
-
-    if n1.startswith("ah") and n2.startswith("ah"):
-        if i1.endswith("0/0/0/0") or i2.endswith("0/0/0/0"):
-            return (10, OSPF_AREA_DISTRIBUTION)
-        else:
-            return (100, OSPF_AREA_ACCESS)
-
-    return None
-
-
-
-def link_to_ospf(endpoints: list) -> tuple | None:
-    n1, i1 = endpoints[0].split(":")
-    n2, i2 = endpoints[1].split(":")
-
-    # DEBUG: show which endpoints are analyzed
-    if DEBUG:
-        print(f"🔍 Analyzing link endpoints: {n1}:{i1} ↔ {n2}:{i2}")
-
-    if n1.startswith("CE") or n2.startswith("CE"):
-        return None
-
-    # core↔core
-    if (n1[0] in "cs") and (n2[0] in "cs"):
-        return (1, OSPF_AREA_CORE)
-
-    # ch↔ch
-    if n1.startswith("ch") and n2.startswith("ch"):
-        if i1.endswith("0/0/0/0") or i2.endswith("0/0/0/0"):
-            return (1, OSPF_AREA_CORE)
-        else:
-            return (10, OSPF_AREA_DISTRIBUTION)
-
-    # d↔d or d↔ah
-    if (n1.startswith("d") and n2.startswith("d")) or (
-        (n1.startswith("d") and n2.startswith("ah")) or (n2.startswith("d") and n1.startswith("ah"))
-    ):
-        return (10, OSPF_AREA_DISTRIBUTION)
-
-    # a↔a or ah↔a
-    if (n1.startswith("a") and n2.startswith("a")) or (
-        (n1.startswith("ah") and n2.startswith("a")) or (n2.startswith("a") and n1.startswith("ah"))
-    ):
-        return (100, OSPF_AREA_ACCESS)
-
-    # ah↔ah → distribute across OSPF 10 and 100
-    if n1.startswith("ah") and n2.startswith("ah"):
-    #if n1.startswith("ahrg") and n2.startswith("ahrb"):
-        if sorted([i1, i2])[0] in (i1, i2):  # pick consistently
-            return (10, OSPF_AREA_DISTRIBUTION)
-        else:
-            return (100, OSPF_AREA_ACCESS)
-
-    # NEW: c↔d rule
-    if (n1.startswith("c") and n2.startswith("d")) or (n1.startswith("d") and n2.startswith("c")):
-        return (10, OSPF_AREA_DISTRIBUTION)
-
-    return None
-
-
-def link_to_ospf_bak(endpoints: list) -> tuple | None:
-    n1, i1 = endpoints[0].split(":")
-    n2, i2 = endpoints[1].split(":")
-
-    if n1.startswith("CE") or n2.startswith("CE"):
-        return None
-
-    if (n1[0] in "cs") and (n2[0] in "cs"):
-        return (1, OSPF_AREA_CORE)
-
-    if n1.startswith("ch") and n2.startswith("ch"):
-        if i1.endswith("0/0/0/0") or i2.endswith("0/0/0/0"):
-            return (1, OSPF_AREA_CORE)
-        else:
-            return (10, OSPF_AREA_DISTRIBUTION)
-
-    if (n1.startswith("d") and n2.startswith("d")) or (
-        (n1.startswith("d") and n2.startswith("ah"))
-        or (n2.startswith("d") and n1.startswith("ah"))
-    ):
-        return (10, OSPF_AREA_DISTRIBUTION)
-
-    if (n1.startswith("a") and n2.startswith("a")) or (
-        (n1.startswith("ah") and n2.startswith("a"))
-        or (n2.startswith("a") and n1.startswith("ah"))
-    ):
-        return (100, OSPF_AREA_ACCESS)
-
-    if n1.startswith("ah") and n2.startswith("ah"):
-        if i1.endswith("0/0/0/0") or i2.endswith("0/0/0/0"):
-            return (10, OSPF_AREA_DISTRIBUTION)
-        else:
-            return (100, OSPF_AREA_ACCESS)
-
-    return None
-
-
-# ---------------- Scrapli helpers ----------------
-
-def get_loopback_ip(conn) -> str | None:
-    result = conn.send_command("show running-config interface Loopback0")
-    for line in result.result.splitlines():
-        m = re.search(r"ipv4 address (\d+\.\d+\.\d+\.\d+)", line)
-        if m:
-            return m.group(1)
-    return None
-
-
-#def get_lldp_neighbors_bak3(conn, name=None) -> list[tuple[str, str, str]]:
-    """Return list of (local_interface, neighbor_name, neighbor_interface)."""
-    result = conn.send_command("show lldp neighbors")
-    neighbors = []
-    for line in result.result.splitlines():
-        line = line.strip()
-        # Skip empty lines and known headers
-        if not line or line.startswith("Device") or line.startswith("Capability") or line.startswith("Total") or line.startswith("Fri") or line.startswith("Mon") or line.startswith("Tue") or line.startswith("Wed") or line.startswith("Thu") or line.startswith("Oct") or line.startswith("Nov") or line.startswith("Dec") or line.startswith("Jan") or line.startswith("Feb") or line.startswith("Mar") or line.startswith("Apr") or line.startswith("May") or line.startswith("Jun") or line.startswith("Jul") or line.startswith("Aug") or line.startswith("Sep"):
-            continue
-        
-        parts = line.split()
-        if len(parts) >= 5:
-            neighbor = parts[0]
-            local_intf = parts[1]
-            neighbor_intf = parts[-1]
-            neighbors.append((local_intf, neighbor, neighbor_intf))
-            if DEBUG:
-                print(f"Detected LLDP neighbor: {local_intf} → {neighbor} {neighbor_intf}")
-    return neighbors
-
-
-def get_lldp_neighbors(conn, name=None) -> list[tuple[str, str, str]]:
-    """Return list of (local_interface, neighbor_name, neighbor_interface)."""
-    # prevent router from showing time and date in output
-    result = conn.send_command("terminal exec prompt no-timestamp")
-    # get lldp neighbors
-    result = conn.send_command("show lldp neighbors | include GigabitEthernet")
-    neighbors = []
-    pattern = re.compile(
-        r"^(?P<neighbor>\S+)\s+(?P<local_intf>\S+)\s+\d+\s+\S+\s+(?P<neighbor_intf>\S+)$"
-    )
-    for line in result.result.splitlines():
-        m = pattern.match(line.strip())
-        if m:
-            neighbors.append((m.group("local_intf"), m.group("neighbor"), m.group("neighbor_intf")))
-            if DEBUG:
-                print(f"🔍 Parsed LLDP neighbor: {m.group('local_intf')} ↔ {m.group('neighbor')}:{m.group('neighbor_intf')}")
-    return neighbors
-
-
-def get_lldp_neighbors_bak_latest(conn, name=None) -> list[tuple[str, str, str]]:
-    """
-    Return list of (local_interface, neighbor_name, neighbor_interface)
-    Only valid LLDP neighbor lines are included.
-    """
-    #result = conn.send_command("show lldp neighbors")
-    result = conn.send_command("show lldp neighbors | include GigabitEthernet")
-    neighbors = []
-    # ccrb1           GigabitEthernet0/0/0/1          120        R               GigabitEthernet0/0/0/2
-    #pattern = re.compile(r"^(\S+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(\S+)$")
-    pattern = re.compile(r"^(?=.*GigabitEthernet)(\S+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(\S+)$")
-    #pattern = re.compile(r"^(\S+)\s+(\S+)\s+\d+\s+\S+\s+(\S+)$")
-
-    for line in result.result.splitlines():
-        # debug
-        #print(f"Parsing line: {line}")  # <-- debug print
-        m = pattern.match(line.strip())
-        if m:
-            neighbor_name = m.group(1)
-            local_intf = m.group(2)
-            neighbor_intf = m.group(3)
-            neighbors.append((local_intf, neighbor_name, neighbor_intf))
-    return neighbors
-
-
-def get_lldp_neighbors_bak2(conn, name: str) -> list[tuple[str, str, str]]:
-    """Return list of (local_interface, neighbor_name, neighbor_interface)."""
-    result = conn.send_command("show lldp neighbors")
-    neighbors = []
-    for line in result.result.splitlines():
-        # Skip headers and footer
-        if line.strip().startswith("Device") or line.strip().startswith("Total"):
-            continue
-        parts = line.split()
-        # LLDP table rows have at least 5 fields: <DeviceID> <LocalIntf> <Hold-time> <Capability> <PortID>
-        if len(parts) >= 5:
-            neighbor = parts[0]
-            local_intf = parts[1]
-            neighbor_intf = parts[-1]
-            neighbors.append((local_intf, neighbor, neighbor_intf))
-    return neighbors
-
-
-def get_lldp_neighbors_bak(conn, name: str) -> list[tuple[str, str, str]]:
-    """Return list of (local_interface, neighbor_name, neighbor_interface)."""
-    result = conn.send_command("show lldp neighbors")
-    neighbors = []
-    for line in result.result.splitlines():
-        if line.strip().startswith("Device") or line.strip().startswith("Total"):
-            continue
-        parts = line.split()
-        if len(parts) >= 5:
-            neighbor = parts[0]
-            local_intf = parts[1]
-            neighbor_intf = parts[-1]
-            neighbors.append((local_intf, neighbor, neighbor_intf))
-    return neighbors
-
-
-def configure_ospf(conn, name: str, role: str, router_id: str, neighbors: list, force_all: bool = False):
-    if force_all:
-        processes = [1]
-    else:
-        processes = ospf_processes_for_role(role)
-
-    if not processes:
-        print(f"🚫 Skipping {name} (role {role}, no OSPF).")
-        return
-
-    cfg_lines = []
-    for pid in processes:
-        cfg_lines.append(f"router ospf {pid}")
-        cfg_lines.append(f" router-id {router_id}")
-        cfg_lines.append(" mpls ldp sync")
-        cfg_lines.append(" area 0.0.0.0")
-        cfg_lines.append("  network point-to-point")
-        cfg_lines.append("  interface Loopback0")
-        cfg_lines.append("   passive enable")
-        cfg_lines.append("  !")
-
-    for local_intf, neighbor, neigh_intf in neighbors:
-        if force_all:
-            pid, area = 1, OSPF_AREA_CORE
-        else:
-            pid_area = link_to_ospf([f"{name}:{local_intf}", f"{neighbor}:{neigh_intf}"])
-            if not pid_area:
-                continue
-            pid, area = pid_area
-
-        cfg_lines.append(f"router ospf {pid}")
-        cfg_lines.append(f" area {area}")
-        cfg_lines.append(f"  interface {local_intf}")
-        cfg_lines.append(" !")
-
-    conn.send_configs(cfg_lines)
-    conn.send_config("commit")
-    print(f"✅ Configured OSPF on {name} (RID={router_id})")
+KINDS = {
+    "cisco_xrd": {
+        "process": [
+            "router ospf {pid}",
+            "router-id {rid}",
+            "area {area}",
+            "network point-to-point",
+            "interface Loopback0",
+            "passive enable",
+            "root",
+        ],
+        "link": ["router ospf {pid}", "area {area}", "interface {iface}", "root"],
+    },
+    "cisco_c8000v": CISCO_IOS,
+    "cisco_csr1000v": CISCO_IOS,
+    "cisco_vios": CISCO_IOS,
+    "huawei_vrp": {
+        "process": ["ospf {pid} router-id {rid}", "area {area}", "quit", "quit"],
+        "loopback": [
+            "ospf {pid}",
+            "silent-interface LoopBack0",
+            "quit",
+            "interface LoopBack0",
+            "ospf enable {pid} area {area}",
+            "quit",
+        ],
+        "more_loopback": [
+            "route-policy OSPF-LOOPBACK0 permit node 10",
+            "if-match interface LoopBack0",
+            "quit",
+            "ospf {pid}",
+            "import-route direct route-policy OSPF-LOOPBACK0",
+            "quit",
+        ],
+        "link": [
+            "interface {iface}",
+            "ospf enable {pid} area {area}",
+            "ospf network-type p2p",
+            "quit",
+        ],
+    },
+    "juniper_vjunosrouter": {
+        "process": [],
+        "loopback": [
+            "set routing-options router-id {rid}",
+            "set {ospf} area {area} interface lo0.0 passive",
+        ],
+        "more_loopback": [
+            "set policy-options policy-statement OSPF-LOOPBACK0 term 1 from protocol direct",
+            "set policy-options policy-statement OSPF-LOOPBACK0 term 1 from interface lo0.0",
+            "set policy-options policy-statement OSPF-LOOPBACK0 term 1 then accept",
+            "set routing-instances OSPF-{pid} instance-type no-forwarding",
+            "set routing-instances OSPF-{pid} routing-options router-id {rid}",
+            "set {ospf} export OSPF-LOOPBACK0",
+        ],
+        "link": ["set {ospf} area {area} interface {iface}.0 interface-type p2p"],
+        # An instance needs to own its interfaces
+        "more_link": ["set routing-instances OSPF-{pid} interface {iface}.0"],
+    },
+    "nokia_srlinux": {
+        "single_process": True,
+        "process": [
+            "set / network-instance default protocols ospf instance {pid}"
+            " version ospf-v2 router-id {rid} admin-state enable",
+            "set / network-instance default protocols ospf instance {pid}"
+            " area {area} interface system0.0 passive true",
+        ],
+        "link": [
+            "set / network-instance default protocols ospf instance {pid}"
+            " area {area} interface {iface}.0 interface-type point-to-point",
+        ],
+    },
+}
 
 
 def welcome_screen():
@@ -462,234 +271,183 @@ def welcome_screen():
     """
     print(wizard_ascii)
     print("✨ Welcome to the OSPF Wizard! ✨")
-    print("This tool helps you configure OSPF on your Containerlab XRd routers.\n")
+    print("This tool helps you configure OSPF on your Containerlab routers.\n")
 
 
-# Spinner helper
-class Spinner:
-    def __init__(self, message="Working..."):
-        self.spinner = itertools.cycle(["|", "/", "-", "\\"])
-        self.stop_running = False
-        self.thread = None
-        self.message = message
-
-    def start(self):
-        def run():
-            sys.stdout.write(self.message + " ")
-            sys.stdout.flush()
-            while not self.stop_running:
-                sys.stdout.write(next(self.spinner))
-                sys.stdout.flush()
-                time.sleep(0.1)
-                sys.stdout.write("\b")
-        self.thread = threading.Thread(target=run)
-        self.thread.start()
-
-    def stop(self):
-        self.stop_running = True
-        if self.thread:
-            self.thread.join()
-        #sys.stdout.write("\b Done!\n")
-        sys.stdout.flush()
+def link_process(category_a: str, category_b: str):
+    """Return the OSPF process of a link between two categories, None for no OSPF."""
+    return LINK_PROCESS.get((category_a, category_b)) or LINK_PROCESS.get((category_b, category_a))
 
 
-# ---------------- Main ----------------
+def plan_ospf(topology: dict, links: list, fallback: bool) -> dict:
+    """
+    Decide which OSPF processes and interfaces each router gets.
+
+    Returns {short name: router}, a router being the node with these additional keys:
+    category: router category
+    processes: sorted list of OSPF processes
+    links: [{"iface", "peer", "peer_iface", "pid" (None for no OSPF)}, ...]
+    """
+    routers = {}
+    for name, node in topology.items():
+        routers[name] = {
+            **node, "category": categorize_router(name), "processes": set(), "links": []
+        }
+
+    for ends in links:
+        if any(node not in routers for node, _ in ends):
+            continue
+        names = [node for node, _ in ends]
+        ifaces = [device_interface(routers[node]["kind"], interface) for node, interface in ends]
+        pid = 1 if fallback else link_process(*(routers[name]["category"] for name in names))
+        for local, remote in ((0, 1), (1, 0)):
+            router = routers[names[local]]
+            router["links"].append({
+                "iface": ifaces[local], "peer": names[remote], "peer_iface": ifaces[remote],
+                "pid": pid,
+            })
+            if pid:
+                router["processes"].add(pid)
+
+    for router in routers.values():
+        router["processes"] = sorted(router["processes"])
+    return routers
+
+
+def read_router_ids(routers: dict, credentials: dict) -> dict:
+    """Read the loopback IPv4 address of all routers, return {short name: address or None}."""
+    def read(name: str):
+        node = routers[name]
+        try:
+            with connect(node["name"], node["kind"], credentials) as conn:
+                addresses = loopback_addresses(conn, node["kind"])
+            for address in addresses:
+                if "." in address:
+                    return str(ipaddress.IPv4Address(address))
+            raise RuntimeError("no loopback IPv4 address, run loop-the-loop.py first")
+        except Exception as e:  # one broken node must not stop the others
+            print(f"❌ {node['name']} ({node['kind']}): {e}")
+            return None
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        return dict(zip(routers, pool.map(read, routers)))
+
+
+def print_plan(routers: dict):
+    """Show the planned OSPF processes and interfaces of all routers."""
+    print("\n🔎 Planned OSPF allocations:")
+    for name, router in routers.items():
+        processes = ", ".join(map(str, router["processes"]))
+        print(f"- {name} ({router['kind']}) category={router['category']} "
+              f"RID={router['rid']} → processes {processes}")
+        print(f"   {PLATFORMS[router['kind']]['loopback']} → passive, announced in all processes")
+        for link in router["links"]:
+            pid = link["pid"]
+            ospf = f"OSPF {pid} area {AREAS[pid]}" if pid else "no OSPF"
+            print(f"   {link['iface']} → {ospf} → {link['peer']} {link['peer_iface']}")
+
+
+def build_commands(conn, router: dict) -> tuple:
+    """Return the commands that configure OSPF on one router, and a summary."""
+    spec = KINDS[router["kind"]]
+    lowest = router["processes"][0]
+    commands = []
+
+    def add(key: str, pid: int, **values):
+        ospf = "protocols ospf" if pid == lowest else f"routing-instances OSPF-{pid} protocols ospf"
+        for line in spec.get(key, []):
+            commands.append(
+                line.format(pid=pid, area=AREAS[pid], rid=router["rid"], ospf=ospf, **values)
+            )
+
+    for pid in router["processes"]:
+        add("process", pid)
+        add("loopback" if pid == lowest else "more_loopback", pid)
+    links = [link for link in router["links"] if link["pid"]]
+    for link in links:
+        if link["pid"] != lowest:
+            add("more_link", link["pid"], iface=link["iface"])
+        add("link", link["pid"], iface=link["iface"])
+
+    processes = ", ".join(map(str, router["processes"]))
+    return commands, f"OSPF {processes} on {len(links)} links configured (RID={router['rid']})"
+
 
 def main():
+    welcome_screen()
 
-    welcome_screen()  # Show welcome at start
-
-    data = run_containerlab_inspect()
-    lab_name = list(data.keys())[0]
+    # --- Read the lab ---
+    inspected = run_containerlab_inspect()
+    lab_dir = lab_directory(inspected[0])
+    running = {node["name"] for node in inspected if node["state"] == "running"}
+    topology, links = load_topology(lab_dir, running)
+    for name in [name for name, node in topology.items() if node["kind"] not in KINDS]:
+        print(f"⏭️ Skipping {name} ({topology[name]['kind']}): kind not supported")
+        del topology[name]
+    if not topology:
+        print("⚠️ No supported nodes found")
+        return
 
     # --- Ask upfront which mode to run ---
     print("Select OSPF configuration mode:")
-    print("  a) Rule-based allocation (with automatic fallback if no known roles are found)")
+    print("  a) Rule-based allocation (with automatic fallback if no known categories are found)")
     print("  b) Full fallback (all routers OSPF 1, Area 0)")
-    mode = input("Choose mode (a/b): ").strip().lower()
+    fallback = input("Choose mode (a/b): ").strip().lower() == "b"
 
-    force_all = False
-    enforce_fallback = False
-    if mode == "b":
-        enforce_fallback = True
+    if not fallback and all(categorize_router(name) == "other" for name in topology):
+        answer = input("⚠️ No known router categories found. Configure OSPF process 1/area "
+                       f"{OSPF_AREA_CORE} on all routers and links? (y/N): ")
+        if answer.strip().lower() != "y":
+            print("Aborted by user, nothing was changed.")
+            return
+        fallback = True
 
-    roles = []
-    routers = []
-    for node in data[lab_name]:
-        if node["kind"] != "cisco_xrd":
-            continue
-        name = node["name"].replace(f"clab-{lab_name}-", "")
-        role = get_router_role(name)
-        roles.append(role)
-        routers.append((name, role, node["ipv4_address"].split("/")[0]))
+    # --- Plan ---
+    routers = plan_ospf(topology, links, fallback)
+    for name in [name for name, router in routers.items() if not router["processes"]]:
+        print(f"🚫 Skipping {name} (category {routers[name]['category']}, no OSPF links)")
+        del routers[name]
+    failed = []
+    for name, router in routers.items():
+        if len(router["processes"]) > 1 and KINDS[router["kind"]].get("single_process"):
+            print(f"❌ {name} ({router['kind']}) needs the OSPF processes "
+                  f"{', '.join(map(str, router['processes']))}, but supports only one")
+            failed.append(name)
+    for name in failed:
+        del routers[name]
+    if not routers:
+        print("⚠️ No routers to configure")
+        sys.exit(1 if failed else 0)
 
-    # --- Auto fallback if roles are unknown and user picked mode a ---
-    if not enforce_fallback and all(r == "other" for r in roles):
-        answer = input("⚠️ No known router types found. Configure OSPF process 1/area 0 on all routers and links? (y/N): ").strip().lower()
-        if answer == "y":
-            force_all = True
-
-    # --- Preview allocations ---
-    print("\n🔎 Planned OSPF allocations:")
-    preview = {}
-
-    spinner = Spinner(" Collecting router info")
-    spinner.start()
-
-    for name, role, host in routers:
-        conn = Scrapli(
-            host=host,
-            auth_username="clab",
-            auth_password="clab@123",
-            platform="cisco_iosxr",
-            auth_strict_key=False,
-        )
-        conn.open()
-        rid = get_loopback_ip(conn) or "1.1.1.1"
-        neighbors = get_lldp_neighbors(conn, name)
-        conn.close()
-
-        # Decide processes
-        if enforce_fallback or force_all:
-            processes = [1]
+    print(f"\n🔍 Reading the loopbacks of {len(routers)} routers...")
+    credentials = load_credentials(lab_dir)
+    router_ids = read_router_ids(routers, credentials)
+    for name, rid in router_ids.items():
+        if rid:
+            routers[name]["rid"] = rid
         else:
-            processes = ospf_processes_for_role(role)
+            failed.append(name)
+            del routers[name]
+    if not routers:
+        sys.exit(1)
+    if len({router["rid"] for router in routers.values()}) != len(routers):
+        print_plan(routers)
+        sys.exit("❌ Duplicate router IDs, nothing was changed. Run loop-the-loop.py first.")
+    print_plan(routers)
+    for name in failed:
+        print(f"⏭️ {name} will not be configured, see above")
 
-        preview[name] = {"host": host, "role": role, "rid": rid, "processes": processes, "neighbors": []}
-
-        # Loopback always passive
-        preview[name]["neighbors"].append(("Loopback0", "passive in all"))
-
-        # Assign links
-        for local_intf, neigh, neigh_intf in neighbors:
-            if enforce_fallback or force_all:
-                pid, area = 1, OSPF_AREA_CORE
-            else:
-                pid_area = link_to_ospf([f"{name}:{local_intf}", f"{neigh}:{neigh_intf}"])
-                if not pid_area:
-                    continue
-                pid, area = pid_area
-            preview[name]["neighbors"].append((local_intf, f"OSPF {pid} area {area} → {neigh} {neigh_intf}"))
-
-    spinner.stop()
-
-    for name, info in preview.items():
-        print(f"- {name} ({info['host']}) role={info['role']} RID={info['rid']} → processes {info['processes']}")
-        for intf, desc in info["neighbors"]:
-            print(f"   {intf} → {desc}")
-
-    confirm = input("\nProceed to push these configs to devices? (y/N): ").strip().lower()
-    if confirm != "y":
-        print("❌ Aborted.")
+    confirm = input("\nProceed to push these configs to devices? (y/N): ")
+    if confirm.strip().lower() != "y":
+        print("Aborted by user, nothing was changed.")
         return
 
     # --- Apply configs ---
-    for name, role, host in routers:
-        conn = Scrapli(
-            host=host,
-            auth_username="clab",
-            auth_password="clab@123",
-            platform="cisco_iosxr",
-            auth_strict_key=False,
-        )
-        conn.open()
-        rid = get_loopback_ip(conn) or "1.1.1.1"
-        neighbors = get_lldp_neighbors(conn, name)
-        print(f"📡 Configuring {name} ({host}) ...")
-        configure_ospf(conn, name, role, rid, neighbors, force_all=(enforce_fallback or force_all))
-        conn.close()
-
+    configure_nodes(list(routers.values()), credentials, build_commands)
+    if failed:
+        sys.exit(1)
     print("\n✅ Done.")
 
 
 if __name__ == "__main__":
     main()
-
-
-
-
-# def main_old():
-#     data = run_containerlab_inspect()
-#     lab_name = list(data.keys())[0]
-
-#     roles = []
-#     routers = []
-#     for node in data[lab_name]:
-#         if node["kind"] != "cisco_xrd":
-#             continue
-#         name = node["name"].replace(f"clab-{lab_name}-", "")
-#         role = get_router_role(name)
-#         roles.append(role)
-#         routers.append((name, role, node["ipv4_address"].split("/")[0]))
-
-#     # Fallback if all routers are "other"
-#     force_all = False
-#     if all(r == "other" for r in roles):
-#         answer = input("⚠️ No known router types found. Configure OSPF process 1/area 0 on all routers and links? (y/N): ").strip().lower()
-#         if answer == "y":
-#             force_all = True
-
-#     # Preview allocations
-#     print("\n🔎 Planned OSPF allocations:")
-#     preview = {}
-#     for name, role, host in routers:
-#         conn = Scrapli(
-#             host=host,
-#             auth_username="clab",
-#             auth_password="clab@123",
-#             platform="cisco_iosxr",
-#             auth_strict_key=False,
-#         )
-#         conn.open()
-#         rid = get_loopback_ip(conn) or "1.1.1.1"
-#         neighbors = get_lldp_neighbors(conn, name)
-#         conn.close()
-
-#         processes = [1] if force_all else ospf_processes_for_role(role)
-#         preview[name] = {"host": host, "role": role, "rid": rid, "processes": processes, "neighbors": []}
-
-#         # Loopback always passive
-#         preview[name]["neighbors"].append(("Loopback0", "passive in all"))
-
-#         for local_intf, neigh, neigh_intf in neighbors:
-#             if force_all:
-#                 pid, area = 1, OSPF_AREA_CORE
-#             else:
-#                 pid_area = link_to_ospf([f"{name}:{local_intf}", f"{neigh}:{neigh_intf}"])
-#                 if not pid_area:
-#                     continue
-#                 pid, area = pid_area
-#             preview[name]["neighbors"].append((local_intf, f"OSPF {pid} area {area} → {neigh} {neigh_intf}"))
-
-#     for name, info in preview.items():
-#         print(f"- {name} ({info['host']}) role={info['role']} RID={info['rid']} → processes {info['processes']}")
-#         for intf, desc in info["neighbors"]:
-#             print(f"   {intf} → {desc}")
-
-#     confirm = input("\nProceed to push these configs to devices? (y/N): ").strip().lower()
-#     if confirm != "y":
-#         print("❌ Aborted.")
-#         return
-
-#     # Apply configs
-#     for name, role, host in routers:
-#         conn = Scrapli(
-#             host=host,
-#             auth_username="clab",
-#             auth_password="clab@123",
-#             platform="cisco_iosxr",
-#             auth_strict_key=False,
-#         )
-#         conn.open()
-#         rid = get_loopback_ip(conn) or "1.1.1.1"
-#         neighbors = get_lldp_neighbors(conn, name)
-#         print(f"📡 Configuring {name} ({host}) ...")
-#         configure_ospf(conn, name, role, rid, neighbors, force_all=force_all)
-#         conn.close()
-
-#     print("\n✅ Done.")
-
-
-# if __name__ == "__main__":
-#     main()
-

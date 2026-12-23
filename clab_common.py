@@ -7,12 +7,15 @@ be in the same directory as the scripts that import it.
 
 What it provides
 ----------------
-- `PLATFORMS`: per Containerlab kind the scrapli platform, SSH options and how
-  to commit, abort and save
+- `PLATFORMS`: per Containerlab kind the scrapli platform, SSH options, interface
+  names and how to commit, abort and save
 - `run_containerlab_inspect()`, `lab_directory()`, `load_credentials()`,
-  `load_short_names()`: read the lab in the current directory
+  `load_short_names()`, `load_topology()`: read the lab in the current directory
+- `device_interface()`: translate `eth1` to the interface name on the device
+- `categorize_router()`: router category (crr, ce, c, d, a, s, other) by name
 - `connect()`: SSH connection to a node
 - `apply_config()`: send commands, commit and save, with error checks
+- `loopback_addresses()`: read the addresses of the loopback interface
 - `junos_delete_addresses()`: commands that remove existing addresses on Junos
 - `configure_nodes()`: run a script's command builder on all nodes in parallel
 
@@ -45,19 +48,43 @@ from scrapli import Scrapli
 # `save`   lists (input, expected prompt) pairs, an empty prompt being the normal
 #          CLI prompt, and `saved` is the text that confirms the save. Platforms
 #          without `save` persist the configuration with the commit.
+# `port`   maps the groups of `port_re`, matched against a container interface
+#          name, to the interface name on the device.
+# `loopback` is the loopback interface. `show` reads its configuration, and
+#          `address_re` finds the addresses in it, on Cisco and Huawei within the
+#          section of the interface (`section_re`).
+SECTION_RE = r"^interface Loop[Bb]ack0\s*\n((?: .*\n?)*)"
+
 CISCO_IOS = {
     "platform": "cisco_iosxe",
+    "port_re": r"eth(\d+)",
+    "port": lambda n: f"GigabitEthernet{int(n) + 1}",
+    "loopback": "Loopback0",
+    "show": "show running-config | section ^interface Loopback0$",
+    "section_re": SECTION_RE,
+    "address_re": r"^ ip(?:v6)? address (\S+)",
     "commit": [],
     "save": [("write memory", "")],
     "saved": "[OK]",
 }
 
 PLATFORMS = {
-    "cisco_xrd": {"platform": "cisco_iosxr", "commit": ["commit"]},
+    "cisco_xrd": {
+        "platform": "cisco_iosxr",
+        "port_re": r"Gi(\d+)-(\d+)-(\d+)-(\d+)",
+        "port": lambda *n: "GigabitEthernet" + "/".join(n),
+        "loopback": "Loopback0",
+        "show": "show running-config interface Loopback0",
+        "section_re": SECTION_RE,
+        "address_re": r"^ ipv[46] address (\S+)",
+        "commit": ["commit"],
+    },
     "cisco_c8000v": CISCO_IOS,
     "cisco_csr1000v": CISCO_IOS,
     "cisco_vios": {
         **CISCO_IOS,
+        # Four ports per slot, GigabitEthernet0/0 is the management port
+        "port": lambda n: f"GigabitEthernet{int(n) // 4}/{int(n) % 4}",
         # IOS 15.2 only offers SHA-1 algorithms, which OpenSSH disables by default
         "ssh_options": [
             "-o", "KexAlgorithms=+diffie-hellman-group14-sha1",
@@ -66,14 +93,34 @@ PLATFORMS = {
     },
     "huawei_vrp": {
         "platform": "huawei_vrp",
+        "port_re": r"eth(\d+)",
+        "port": lambda n: f"Ethernet3/0/{n}",
+        "loopback": "LoopBack0",
+        # All interfaces, as VRP reports an error if LoopBack0 does not exist
+        "show": "display current-configuration interface",
+        "section_re": SECTION_RE,
+        "address_re": r"^ ip(?:v6)? address (\S+)",
         "commit": ["commit"],
         "abort": "clear configuration candidate",
         "save": [("save", "[Y/N]"), ("y", "")],
         "saved": "successfully",
     },
-    "juniper_vjunosrouter": {"platform": "juniper_junos", "commit": ["commit"]},
+    "juniper_vjunosrouter": {
+        "platform": "juniper_junos",
+        "port_re": r"eth(\d+)",
+        "port": lambda n: f"ge-0/0/{int(n) - 1}",
+        "loopback": "lo0",
+        "show": "show configuration interfaces | display set",
+        "address_re": r"^set interfaces lo0 unit 0 family inet6? address (\S+)",
+        "commit": ["commit"],
+    },
     "nokia_srlinux": {
         "platform": "nokia_srlinux",
+        "port_re": r"e(\d+)-(\d+)(?:-(\d+))?",
+        "port": lambda *n: "ethernet-" + "/".join(x for x in n if x),
+        "loopback": "system0",
+        "show": "info flat interface system0",
+        "address_re": r"^set / interface system0 subinterface 0 ipv[46] address (\S+)",
         "commit": ["commit stay"],
         "save": [("save startup", "")],
         "saved": "Saved current running configuration",
@@ -120,6 +167,49 @@ def load_short_names(lab_dir: Path) -> dict:
     return {node["longname"]: short for short, node in data["nodes"].items()}
 
 
+def load_topology(lab_dir: Path, running: set) -> tuple:
+    """
+    Read topology-data.json and return (nodes, links).
+
+    nodes: {short name: {"name": container name, "kind": kind}}, running nodes only
+    links: [((node, container interface), (node, container interface)), ...]
+    """
+    data = json.loads((lab_dir / "topology-data.json").read_text())
+    nodes = {
+        short: {"name": node["longname"], "kind": node["kind"]}
+        for short, node in data["nodes"].items()
+        if node["longname"] in running
+    }
+    links = []
+    for link in data["links"]:
+        ends = [(ep.get("node"), ep.get("interface")) for ep in link["endpoints"].values()]
+        missing = [node for node, _ in ends if node not in nodes]
+        if len(ends) != 2 or missing:
+            print(f"⚠️ Skipping link {ends}: not between two running nodes")
+            continue
+        links.append(tuple(ends))
+    return nodes, links
+
+
+def device_interface(kind: str, interface: str) -> str:
+    """Translate a container interface name (eth1, e1-1, ...) to the name on the device."""
+    if kind not in PLATFORMS:
+        return interface
+    match = re.fullmatch(PLATFORMS[kind]["port_re"], interface)
+    if not match:
+        sys.exit(f"❌ Unexpected interface name '{interface}' on a {kind} node")
+    return PLATFORMS[kind]["port"](*match.groups())
+
+
+def categorize_router(name: str) -> str:
+    """Return pool key for the short router name."""
+    # crr and ce before c, which matches them as well
+    for prefix in ("crr", "ce", "c", "d", "a", "s"):
+        if name.startswith(prefix):
+            return prefix
+    return "other"
+
+
 def connect(host: str, kind: str, credentials: dict) -> Scrapli:
     """Return a scrapli connection to a node, to be used in a `with` statement."""
     if kind not in credentials:
@@ -162,6 +252,22 @@ def apply_config(conn, kind: str, commands: list):
         result = conn.send_interactive(spec["save"]).result
         if spec["saved"] not in result:
             raise RuntimeError(f"configured, but saving failed: {result.strip()}")
+
+
+def loopback_addresses(conn, kind: str) -> list:
+    """Return the addresses that are configured on the loopback, without prefix length."""
+    spec = PLATFORMS[kind]
+    response = conn.send_command(
+        spec["show"], failed_when_contains=conn.failed_when_contains + EXTRA_ERRORS
+    )
+    if response.failed:
+        raise RuntimeError(f"'{spec['show']}' failed: {response.result.strip()}")
+    config = response.result
+    if "section_re" in spec:
+        section = re.search(spec["section_re"], config, re.MULTILINE)
+        config = section.group(1) if section else ""
+    found = re.findall(spec["address_re"], config, re.MULTILINE)
+    return list(dict.fromkeys(address.split("/")[0].lower() for address in found))
 
 
 def junos_delete_addresses(conn, ifaces: list) -> list:

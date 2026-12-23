@@ -65,17 +65,17 @@ From inside your Containerlab lab directory:
 """
 
 import ipaddress
-import json
 import re
 import sys
 from collections import defaultdict
-from pathlib import Path
 
 from clab_common import (
     configure_nodes,
+    device_interface,
     junos_delete_addresses,
     lab_directory,
     load_credentials,
+    load_topology,
     run_containerlab_inspect,
 )
 
@@ -87,11 +87,8 @@ IPV6_PREFIXLEN = 127
 # ----------------------------
 
 # How to configure each platform.
-# `port`      maps the regex groups of a container interface name to the device name
 # `interface` is sent per link, with {iface}, {peer}, {peer_iface}, {ipv4}, {ipv6}
 CISCO_IOS = {
-    "port_re": r"eth(\d+)",
-    "port": lambda n: f"GigabitEthernet{int(n) + 1}",
     "interface": [
         "interface {iface}",
         "description To neighbor {peer} {peer_iface}",
@@ -104,8 +101,6 @@ CISCO_IOS = {
 
 KINDS = {
     "cisco_xrd": {
-        "port_re": r"Gi(\d+)-(\d+)-(\d+)-(\d+)",
-        "port": lambda *n: "GigabitEthernet" + "/".join(n),
         "interface": [
             "interface {iface}",
             "description To neighbor {peer} {peer_iface}",
@@ -117,14 +112,8 @@ KINDS = {
     },
     "cisco_c8000v": CISCO_IOS,
     "cisco_csr1000v": CISCO_IOS,
-    "cisco_vios": {
-        **CISCO_IOS,
-        # Four ports per slot, GigabitEthernet0/0 is the management port
-        "port": lambda n: f"GigabitEthernet{int(n) // 4}/{int(n) % 4}",
-    },
+    "cisco_vios": CISCO_IOS,
     "huawei_vrp": {
-        "port_re": r"eth(\d+)",
-        "port": lambda n: f"Ethernet3/0/{n}",
         "interface": [
             "interface {iface}",
             "description To neighbor {peer} {peer_iface}",
@@ -137,8 +126,6 @@ KINDS = {
         ],
     },
     "juniper_vjunosrouter": {
-        "port_re": r"eth(\d+)",
-        "port": lambda n: f"ge-0/0/{int(n) - 1}",
         "interface": [
             'set interfaces {iface} description "To neighbor {peer} {peer_iface}"',
             "set interfaces {iface} unit 0 family inet address {ipv4}/31",
@@ -147,8 +134,6 @@ KINDS = {
         ],
     },
     "nokia_srlinux": {
-        "port_re": r"e(\d+)-(\d+)(?:-(\d+))?",
-        "port": lambda *n: "ethernet-" + "/".join(x for x in n if x),
         "interface": [
             'set / interface {iface} admin-state enable description "To neighbor {peer} {peer_iface}"',
             "delete / interface {iface} subinterface 0 ipv4 address *",
@@ -160,40 +145,6 @@ KINDS = {
         ],
     },
 }
-
-
-def load_topology(lab_dir: Path, running: set) -> tuple:
-    """
-    Read topology-data.json and return (nodes, links).
-
-    nodes: {short name: {"name": container name, "kind": kind}}, running nodes only
-    links: [((node, container interface), (node, container interface)), ...]
-    """
-    data = json.loads((lab_dir / "topology-data.json").read_text())
-    nodes = {
-        short: {"name": node["longname"], "kind": node["kind"]}
-        for short, node in data["nodes"].items()
-        if node["longname"] in running
-    }
-    links = []
-    for link in data["links"]:
-        ends = [(ep.get("node"), ep.get("interface")) for ep in link["endpoints"].values()]
-        missing = [node for node, _ in ends if node not in nodes]
-        if len(ends) != 2 or missing:
-            print(f"⚠️ Skipping link {ends}: not between two running nodes")
-            continue
-        links.append(tuple(ends))
-    return nodes, links
-
-
-def device_interface(kind: str, interface: str) -> str:
-    """Translate a container interface name (eth1, e1-1, ...) to the name on the device."""
-    if kind not in KINDS:
-        return interface
-    match = re.fullmatch(KINDS[kind]["port_re"], interface)
-    if not match:
-        sys.exit(f"❌ Unexpected interface name '{interface}' on a {kind} node")
-    return KINDS[kind]["port"](*match.groups())
 
 
 def allocate(nodes: dict, links: list) -> list:

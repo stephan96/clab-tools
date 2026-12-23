@@ -1,84 +1,112 @@
 ospf-wizard.py
 ==============
 
-Automates OSPF configuration for Cisco XRd routers in a Containerlab lab.
+Automates OSPF (OSPFv2, IPv4) configuration for the routers of a Containerlab lab.
 
 OVERVIEW
 --------
-- Reads Loopback0 IPv4 from device configuration (used as router-id).
-- Configures OSPF processes per router role.
-- Loopback0 is configured as passive in all OSPF processes.
-- Enables OSPF on router-to-router links according to predefined rules.
-- Commits configuration and exits.
+- Reads the loopback IPv4 address from each device (used as router-id).
+- Reads the links from the Containerlab topology, LLDP is not needed.
+- Configures OSPF processes per link, depending on the router categories.
+- Announces the loopback in all OSPF processes of a router.
+- Configures the links as point-to-point.
+- Shows the plan and asks for confirmation before anything is changed.
+- Commits and/or saves the configuration.
 
-ROUTER ROLE CLASSIFICATION
---------------------------
-- ce : Customer Edge routers (name starts with "CE")
-- ch : Core/HQ routers (name starts with "ch")
-- cc : Core/Compute routers (name starts with "cc")
-- cr : Core Route Reflector routers (name starts with "cr")
-- sa : Service/Aggregation routers (name starts with "sa")
-- dh : Distribution High routers (name starts with "dh")
-- ds : Distribution Secondary routers (name starts with "ds")
-- ah : Aggregation/Hybrid routers (name starts with "ah")
-- as : Access routers (name starts with "as")
-- core : Generic core routers (name starts with "c" or "s" not matched above)
-- d : Generic distribution routers (name starts with "d")
-- other : Routers with unknown role (any other name pattern)
+SUPPORTED KINDS
+---------------
+cisco_xrd, cisco_c8000v, cisco_csr1000v, cisco_vios, huawei_vrp,
+juniper_vjunosrouter, nokia_srlinux
 
-OSPF PROCESS ALLOCATION
------------------------
-- cc, cr, sa, core : OSPF process 1
-- ch : OSPF processes 1 and 10
-- dh, ds : OSPF process 10
-- ah : OSPF processes 10 and 100
-- as : OSPF process 100
-- ce : no OSPF process
-- other : no OSPF process (unless overridden with force_all option)
+Nodes of any other kind are skipped, and so are the links to them.
 
-LOOPBACK0 CONFIGURATION
------------------------
-- Loopback0 interface is always included in OSPF processes.
-- Configured as passive.
-- Router-ID is set to Loopback0 IPv4 address.
+ROUTER CATEGORIES
+-----------------
+The same names as in loop-the-loop.py. The category depends on the beginning of the
+node name in the *.clab.yml (upper/lower case matters). `clab-srv6-lab-crr1` is the
+node `crr1`.
+
+| Name       | Category              |
+|------------|-----------------------|
+| `crr*`     | Core route reflectors |
+| `c*`       | Core routers          |
+| `s*`       | Service routers       |
+| `d*`       | Distribution routers  |
+| `a*`       | Access routers        |
+| `ce*`      | Customer routers      |
+| all others | other                 |
 
 LINK-TO-OSPF RULES
 ------------------
-All rules assume link endpoints are parsed as (local_node:local_iface, neighbor_node:neighbor_iface):
+| Link between                              | OSPF process | Area                   |
+|-------------------------------------------|--------------|------------------------|
+| `crr*`, `c*`, `s*` and `crr*`, `c*`, `s*` | 1            | OSPF_AREA_CORE         |
+| `crr*`, `c*` and `d*`                     | 10           | OSPF_AREA_DISTRIBUTION |
+| `d*` and `d*`                             | 10           | OSPF_AREA_DISTRIBUTION |
+| `d*` and `a*`                             | 10           | OSPF_AREA_DISTRIBUTION |
+| `a*` and `a*`                             | 100          | OSPF_AREA_ACCESS       |
+| anything else, e.g. `ce*`                 | no OSPF      |                        |
 
-1. Core & Service Links
-   - Links between all "c" and "s" routers: process 1, area OSPF_AREA_CORE
-   - Links between ch routers:
-       - If interface ends with 0/0/0/0: process 1, area OSPF_AREA_CORE
-       - Otherwise: process 10, area OSPF_AREA_DISTRIBUTION
-   - Links between c and d routers: process 10, area OSPF_AREA_DISTRIBUTION
+A router runs the processes of its links. Examples:
 
-2. Distribution & Aggregation Links
-   - Between all d routers and between d and ah routers: process 10, area OSPF_AREA_DISTRIBUTION
+| Router | Links to   | OSPF processes                        |
+|--------|------------|---------------------------------------|
+| `c1`   | `c2`       | 1                                     |
+| `c2`   | `c1`, `d1` | 1 (link to `c1`), 10 (link to `d1`)   |
+| `d1`   | `c2`, `a1` | 10                                    |
+| `a1`   | `d1`, `a2` | 10 (link to `d1`), 100 (link to `a2`) |
+| `ce1`  | `a1`       | none                                  |
 
-3. Access & Aggregation Links
-   - Between all a routers and between ah and a routers: process 100, area OSPF_AREA_ACCESS
-   - Special case between ahrg and ahrb:
-       - First link: process 10, area 0.0.0.10
-       - Second link: process 100, area OSPF_AREA_ACCESS
+There is no redistribution between the processes, except for the own loopback.
 
-4. CE Links
-   - Links involving CE routers are ignored (no OSPF)
+FULL FALLBACK
+-------------
+Process 1 / area OSPF_AREA_CORE on all routers and links, whatever their names are.
+Either selected at the start (mode b), or offered in mode a if no router matches a
+category.
 
-5. Fallback Option
-   - If *all* routers are classified as "other" and user agrees, process 1 / area 0 is applied to all routers and links.
+LOOPBACK
+--------
+The loopback has to be configured before, see loop-the-loop.py. A router without a
+loopback IPv4 address is reported and not configured.
 
-DEBUGGING
----------
-- Set `DEBUG = True` at the top of the script to enable detailed link parsing output.
-- LLDP neighbor parsing is used to detect router-to-router links dynamically.
+Cisco IOS-XR has the loopback as passive interface in every process. On the other
+platforms an interface can only be in one process. There the
+loopback is a passive interface in the lowest process and is redistributed into the
+others (external route) with the route policy OSPF-LOOPBACK0.
+
+PLATFORM SPECIFICS
+------------------
+- Juniper: the lowest process is `protocols ospf`, any other is a routing instance
+  `OSPF-<process>` of the type no-forwarding, which shares the default routing table
+- Nokia SR Linux: OSPF instance `<process>` in network-instance `default`. Only one
+  process is possible there. A node that needs more, e.g. `a1` in the table above, is
+  reported and not configured
+
+EXISTING OSPF CONFIGURATION
+---------------------------
+The script only adds configuration. Running it again without changes is fine. If the
+categories, the links or the mode have changed, remove the old OSPF configuration
+first. Otherwise leftovers stay active.
 
 USAGE
 -----
-1. Ensure containerlab lab is deployed.
-2. Run script:
+1. Ensure the containerlab lab is deployed and has addresses:
+   noshutter.py, xnetter.py, loop-the-loop.py
+2. Run the script inside the Containerlab lab directory:
     $ ./ospf-wizard.py
-3. Follow prompt if all routers are "other" to force OSPF on all devices.
+3. Choose the mode, check the plan and confirm.
+
+A node that fails is reported and does not stop the others. The exit code is 1 if
+any node failed.
+
+REQUIREMENTS
+------------
+- Python 3.8+
+- Scrapli (`pip install scrapli scrapli-community`)
+- PyYAML (`pip install pyyaml`)
+- Containerlab installed and working
+- `clab_common.py` in the same directory
 
 AUTHOR
 ------

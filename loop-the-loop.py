@@ -124,19 +124,19 @@ Author
 Stephan
 """
 
-import re
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 from clab_common import (
-    EXTRA_ERRORS,
+    categorize_router,
     configure_nodes,
     connect,
     junos_delete_addresses,
     lab_directory,
     load_credentials,
     load_short_names,
+    loopback_addresses,
     run_containerlab_inspect,
 )
 
@@ -151,83 +151,46 @@ POOLS = {
     "other": 150,  # Others
 }
 
-# `show` reads the existing loopback configuration and `address_re` finds the
-# addresses in it, on Cisco and Huawei within the section of the interface.
-# `config` are the configuration commands, with {ipv4} and {ipv6}.
-SECTION_RE = r"^interface Loop[Bb]ack0\s*\n((?: .*\n?)*)"
+# Configuration commands per platform, with {ipv4} and {ipv6}
+CISCO_IOS = [
+    "interface Loopback0",
+    "ip address {ipv4} 255.255.255.255",
+    "no ipv6 address",
+    "ipv6 address {ipv6}/128",
+]
 
-CISCO_IOS = {
-    "show": "show running-config | section ^interface Loopback0$",
-    "section_re": SECTION_RE,
-    "address_re": r"^ ip(?:v6)? address (\S+)",
-    "config": [
+KINDS = {
+    "cisco_xrd": [
         "interface Loopback0",
-        "ip address {ipv4} 255.255.255.255",
+        "ipv4 address {ipv4} 255.255.255.255",
         "no ipv6 address",
         "ipv6 address {ipv6}/128",
     ],
-}
-
-KINDS = {
-    "cisco_xrd": {
-        "show": "show running-config interface Loopback0",
-        "section_re": SECTION_RE,
-        "address_re": r"^ ipv[46] address (\S+)",
-        "config": [
-            "interface Loopback0",
-            "ipv4 address {ipv4} 255.255.255.255",
-            "no ipv6 address",
-            "ipv6 address {ipv6}/128",
-        ],
-    },
     "cisco_c8000v": CISCO_IOS,
     "cisco_csr1000v": CISCO_IOS,
     "cisco_vios": CISCO_IOS,
-    "huawei_vrp": {
-        # All interfaces, as VRP reports an error if LoopBack0 does not exist
-        "show": "display current-configuration interface",
-        "section_re": SECTION_RE,
-        "address_re": r"^ ip(?:v6)? address (\S+)",
-        "config": [
-            "interface LoopBack0",
-            "ip address {ipv4} 32",
-            "ipv6 enable",
-            "undo ipv6 address",
-            "ipv6 address {ipv6}/128",
-            "quit",
-        ],
-    },
-    "juniper_vjunosrouter": {
-        "show": "show configuration interfaces | display set",
-        "address_re": r"^set interfaces lo0 unit 0 family inet6? address (\S+)",
-        "config": [
-            "set interfaces lo0 unit 0 family inet address {ipv4}/32",
-            "set interfaces lo0 unit 0 family inet6 address {ipv6}/128",
-        ],
-    },
-    "nokia_srlinux": {
-        "show": "info flat interface system0",
-        "address_re": r"^set / interface system0 subinterface 0 ipv[46] address (\S+)",
-        "config": [
-            "delete / interface system0 subinterface 0 ipv4 address *",
-            "delete / interface system0 subinterface 0 ipv6 address *",
-            "set / interface system0 admin-state enable",
-            "set / interface system0 subinterface 0 admin-state enable",
-            "set / interface system0 subinterface 0 ipv4 admin-state enable address {ipv4}/32",
-            "set / interface system0 subinterface 0 ipv6 admin-state enable address {ipv6}/128",
-            "set / network-instance default type default admin-state enable interface system0.0",
-        ],
-    },
+    "huawei_vrp": [
+        "interface LoopBack0",
+        "ip address {ipv4} 32",
+        "ipv6 enable",
+        "undo ipv6 address",
+        "ipv6 address {ipv6}/128",
+        "quit",
+    ],
+    "juniper_vjunosrouter": [
+        "set interfaces lo0 unit 0 family inet address {ipv4}/32",
+        "set interfaces lo0 unit 0 family inet6 address {ipv6}/128",
+    ],
+    "nokia_srlinux": [
+        "delete / interface system0 subinterface 0 ipv4 address *",
+        "delete / interface system0 subinterface 0 ipv6 address *",
+        "set / interface system0 admin-state enable",
+        "set / interface system0 subinterface 0 admin-state enable",
+        "set / interface system0 subinterface 0 ipv4 admin-state enable address {ipv4}/32",
+        "set / interface system0 subinterface 0 ipv6 admin-state enable address {ipv6}/128",
+        "set / network-instance default type default admin-state enable interface system0.0",
+    ],
 }
-
-
-def categorize_router(name: str) -> str:
-    """Return pool key for the short router name."""
-    # crr and ce before c, which matches them as well
-    for prefix in ("crr", "ce", "c", "d", "a", "s"):
-        if name.startswith(prefix):
-            return prefix
-    return "other"
 
 
 def assign_octets(names: list) -> dict:
@@ -252,23 +215,6 @@ def assign_octets(names: list) -> dict:
     return octets
 
 
-def existing_addresses(node: dict, credentials: dict) -> list:
-    """Return the addresses that are configured on the loopback, without prefix length."""
-    spec = KINDS[node["kind"]]
-    with connect(node["name"], node["kind"], credentials) as conn:
-        response = conn.send_command(
-            spec["show"], failed_when_contains=conn.failed_when_contains + EXTRA_ERRORS
-        )
-    if response.failed:
-        raise RuntimeError(f"'{spec['show']}' failed: {response.result.strip()}")
-    config = response.result
-    if "section_re" in spec:
-        section = re.search(spec["section_re"], config, re.MULTILINE)
-        config = section.group(1) if section else ""
-    found = re.findall(spec["address_re"], config, re.MULTILINE)
-    return list(dict.fromkeys(address.split("/")[0].lower() for address in found))
-
-
 def check_nodes(nodes: dict, credentials: dict) -> tuple:
     """
     Look for existing loopback addresses on all nodes in parallel.
@@ -277,7 +223,8 @@ def check_nodes(nodes: dict, credentials: dict) -> tuple:
     """
     def check(name: str):
         try:
-            return existing_addresses(nodes[name], credentials)
+            with connect(nodes[name]["name"], nodes[name]["kind"], credentials) as conn:
+                return loopback_addresses(conn, nodes[name]["kind"])
         except Exception as e:  # one broken node must not stop the others
             print(f"❌ {nodes[name]['name']} ({nodes[name]['kind']}): {e}")
             return None
@@ -304,7 +251,7 @@ def build_commands(conn, node: dict) -> tuple:
     commands = []
     if node["kind"] == "juniper_vjunosrouter":
         commands += junos_delete_addresses(conn, ["lo0"])
-    commands += [line.format(**node) for line in KINDS[node["kind"]]["config"]]
+    commands += [line.format(**node) for line in KINDS[node["kind"]]]
     return commands, f"loopback {node['ipv4']}, {node['ipv6']} configured"
 
 
