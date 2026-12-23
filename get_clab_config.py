@@ -132,7 +132,7 @@ def platform_mapping(kind):
 
 def update_topology_file(lab_folder, devices):
     yml_file = next(Path(lab_folder).glob("*.clab.yml"))
-    backup_file = yml_file.with_suffix(".clab.yml.bak")
+    backup_file = yml_file.with_name(f"{yml_file.name}.bak")
     shutil.copy(yml_file, backup_file)
 
     with open(yml_file) as f:
