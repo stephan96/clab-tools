@@ -1,608 +1,232 @@
 #!/usr/bin/env python3
 """
 bgp-wizard.py
-==============
+=============
 
-Automated BGP Configuration Generator and Deployer for Cisco IOS XR (Containerlab Environments)
+Configure hierarchical iBGP on the routers of a Containerlab lab.
 
 Overview
 --------
-This script automates the generation and deployment of hierarchical iBGP configurations across
-Cisco XRd routers running inside a Containerlab topology. It builds a complete BGP control-plane
-based on node naming conventions and known topology roles (CRR, CCR, CHR, DHR, DSR, AHR, ASR).
+- Reads the nodes from Containerlab and their loopback IPv4 addresses from the devices.
+  The loopback is the BGP router-id and the source of all sessions.
+- Plans iBGP sessions with route reflectors by the role of the routers, or a flat network
+  with one route reflector that you select.
+- Shows the plan and offers to export the configurations as files.
+- Asks for confirmation before anything is changed on the devices.
+- Commits and/or saves the configuration.
 
-The script establishes SSH connections to all routers via Scrapli, discovers their Loopback0 IP
-addresses (used as BGP Router-IDs), builds the BGP relationship hierarchy, and optionally pushes
-fully-rendered BGP configurations back to the routers.
+Supported kinds
+---------------
+cisco_xrd, huawei_vrp
 
-Features
---------
-- Automatic discovery of routers and roles from `containerlab inspect`
-- Hierarchical iBGP structure with route-reflectors and clients:
-  * Core (CRR, CCR, CHR, SAR)
-  * Distribution (DHR, DSR)
-  * Access (AHR, ASR)
-- Automatic full-mesh between CRR routers
-- Role-based BGP neighbor-group generation
-- Descriptive neighbor entries including peer hostname and loopback
-- Built-in IPv4, VPNv4, VPNv6, and BGP-LU configuration
-- Per-router route-policy `RP_BGPLU_Lo0` to allocate labels for all loopback0
--- DEFAULT_LOOPBACK0_NET set to 1.1.1.0/24 - specify your own if using other
-- Optional inclusion or exclusion of CE routers from analysis
-- Dry-run export of planned configurations to `./bgp-wizard_configs`
-- Optional live deployment (push to routers)
+The lab must consist of these kinds only. The script stops if it finds any other node.
 
-Configuration Template Highlights
----------------------------------
-Each router receives a full BGP configuration block that includes:
-- `router bgp <ASN>`
-- Graceful-restart and NSR configuration
-- Address-families: IPv4, VPNv4, VPNv6
-- `allocate-label route-policy RP_BGPLU_Lo0` for labeled unicast (BGP-LU)
-- Neighbor-groups dynamically created based on router role
-- Per-peer description lines: “To <hostname> with Loopback0 <IP>”
-- Per-router route-policy allocate labels for all loopback0
-
-Example Usage
--------------
-1. Ensure all XRd routers are running and reachable via SSH:
-   $ containerlab inspect
-
-2. Run the wizard:
-   $ ./bgp-wizard.py
-
-3. During execution, you will be prompted to:
-   - Decide whether CE routers should be analyzed.
-   - Review the planned BGP role and peering summary.
-   - Export configs (dry-run) or push them directly to devices.
-
-4. Generated configurations are stored under:
-   ./bgp-wizard_configs/<hostname>.cfg
-
-Dependencies
+Router roles
 ------------
-- Python 3.10+
-- Scrapli (network automation SSH library)
-- Containerlab CLI (`containerlab inspect --format json`)
+The role depends on the beginning of the node name in the *.clab.yml, upper or lower
+case. `clab-srv6-lab-crr1` is the node `crr1`.
+
+| Name       | Role                                        | Route reflector for      |
+|------------|---------------------------------------------|--------------------------|
+| `crr*`     | Core route reflector                        | `ccr*`, `chr*`, `sar*`   |
+| `ccr*`     | Core router                                 |                          |
+| `chr*`     | Core router with links to the distribution  | `dhr*`, `dsr*`, `ahr*`   |
+| `sar*`     | Service router                              |                          |
+| `dhr*`     | Distribution router                         |                          |
+| `dsr*`     | Distribution router                         |                          |
+| `ahr*`     | Access router, aggregates the `asr*`        | `asr*`                   |
+| `asr*`     | Access router                               |                          |
+| `ce*`      | Customer router                             |                          |
+| all others | other                                       |                          |
+
+These roles are more detailed than the categories of loop-the-loop.py and
+ospf-wizard.py. Names like `c1` or `d1` have no role here.
+
+Modes
+-----
+a) Route reflector hierarchy: every router peers with all route reflectors of its role,
+   see the table above. The `crr*` have a full mesh. Which routers are directly
+   connected does not matter. Routers without a peer, e.g. `ce*`, are skipped. If no
+   router has a peer, the flat network is offered.
+b) Flat network: one route reflector, all other routers are its clients, whatever their
+   names are. The script shows the routers with their links and asks which one shall be
+   the route reflector. There are no sessions between the clients. If there are `ce*`
+   routers, the script asks whether to include them.
+
+What is configured
+------------------
+- `bgp <AS>` with router-id, timers 30/90 and graceful restart, on Cisco also NSR
+- Address families of all sessions: IPv4 labeled-unicast (BGP-LU), VPNv4, VPNv6
+- The own loopback is announced in BGP-LU
+- A group per kind of session, e.g. `CHR-to-CRR`, with password, update source
+  and next-hop-self. The latter is not used between the `crr*`, and not by the route
+  reflector of the flat network, so that traffic does not take the way through it.
+- A description per neighbor: `To <node> with Loopback0 <address>`
+- Cisco IOS-XR: the route-policy `RP_BGPLU_Lo0` allocates labels for all loopbacks in
+  LOOPBACK0_NET
+- Huawei VRP: `mpls lsr-id` and `mpls`, which are required for BGP-LU, and
+  `undo policy vpn-target` on route reflectors to keep the VPN routes of the clients
+
+The sessions need IP reachability between the loopbacks, see ospf-wizard.py. BGP-LU
+also needs a labeled transport between the loopbacks, e.g. LDP, see lllegacy-labler.py.
+Without it Huawei VRP receives the BGP-LU routes, but does not use or reflect them.
+
+Defaults
+--------
+Change these constants in the script if needed:
+
+- DEFAULT_AS = 65000, can also be entered at the start
+- BGP_PASSWORD = "hurz123"
+- LOOPBACK0_NET = "1.1.1.0/24", as used by loop-the-loop.py
+
+Existing BGP configuration
+--------------------------
+At the start the script checks whether any router already has BGP. If so, it lists them
+and asks whether to proceed or stop.
+
+The script only adds configuration. Running it again without changes is fine. If the
+roles, the mode or the route reflector have changed, stop and remove the old BGP
+configuration first. Otherwise leftovers stay active. A router that has BGP with another
+AS than the one entered is reported and not configured.
+
+A node that fails is reported and does not stop the others. A node that cannot be
+read is not configured and not used as a peer. The exit code is 1 if any node failed.
+
+Usage
+-----
+1. Ensure the lab has addresses, loopbacks and OSPF:
+   noshutter.py, xnetter.py, loop-the-loop.py, ospf-wizard.py
+2. Run the script inside the Containerlab lab directory:
+
+    ./bgp-wizard.py
+
+The exported configurations are in `./bgp-wizard_configs/<node>.cfg`. They contain the
+BGP password in clear text.
+
+Requirements
+------------
+- Python 3.8+
+- Scrapli (`pip install scrapli scrapli-community`)
+- PyYAML (`pip install pyyaml`)
+- Containerlab installed and working
+- `clab_common.py` in the same directory
 
 Author
 ------
-Developed by Stephan B. and GPT Network Automation Assistant
-Version: 1.0
-Date: 2025-10-16
+Stephan
 """
 
-from __future__ import annotations
-import json
+import ipaddress
 import re
 import sys
-import time
-import threading
-import subprocess
 from pathlib import Path
-from typing import Dict, List, Tuple, Optional
 
-from scrapli import Scrapli
+from clab_common import (
+    configure_nodes,
+    device_interface,
+    lab_directory,
+    load_credentials,
+    load_topology,
+    loopback_addresses,
+    read_nodes,
+    run_containerlab_inspect,
+    show,
+)
 
 DEFAULT_AS = 65000
 BGP_PASSWORD = "hurz123"
-DEFAULT_LOOPBACK0_NET = "1.1.1.0/24"
-
-# ---------------- Pretty bits ----------------
-def banner():
-    print(r"""
-🧙‍♂️  Welcome to the BGP Wizard
---------------------------------
-This tool builds hierarchical iBGP for Cisco XRd in Containerlab.
-""")
-
-class Spinner:
-    def __init__(self, msg="Analyzing topology"):
-        self.msg = msg
-        self._stop = threading.Event()
-        self._t = None
-
-    def start(self):
-        def run():
-            sys.stdout.write(self.msg + " ")
-            sys.stdout.flush()
-            while not self._stop.is_set():
-                for ch in "|/-\\":
-                    sys.stdout.write("\b" + ch)
-                    sys.stdout.flush()
-                    time.sleep(0.1)
-                    if self._stop.is_set():
-                        break
-            sys.stdout.write("\b Done!\n")
-        self._t = threading.Thread(target=run, daemon=True)
-        self._t.start()
-
-    def stop(self):
-        self._stop.set()
-        if self._t:
-            self._t.join()
-
-# ---------------- Containerlab ----------------
-def run_containerlab_inspect() -> dict:
-    proc = subprocess.run(
-        ["containerlab", "inspect", "-f", "json"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return json.loads(proc.stdout)
-
-def short_name(raw_name: str, lab_name: str) -> str:
-    p = f"clab-{lab_name}-"
-    return raw_name[len(p):] if raw_name.startswith(p) else raw_name
-
-# ---------------- Roles ----------------
-def classify_router(name: str) -> str:
-    p = name.lower()
-    if p.startswith("ce"):
-        return "ce"
-    if p.startswith("crr"):
-        return "crr"
-    if p.startswith("ccr"):
-        return "ccr"
-    if p.startswith("chr"):
-        return "chr"
-    if p.startswith("sar"):
-        return "sar"
-    if p.startswith("dhr"):
-        return "dhr"
-    if p.startswith("dsr"):
-        return "dsr"
-    if p.startswith("ahr"):
-        return "ahr"
-    if p.startswith("asr"):
-        return "asr"
-    # generic fallbacks (rare)
-    if p.startswith("c") or p.startswith("s"):
-        return "core"
-    if p.startswith("d") or p.startswith("a"):
-        return "distribution"
-    return "other"
-
-# ---------------- Device ops ----------------
-def get_loopback0_ip(host: str, username="clab", password="clab@123") -> Optional[str]:
-    conn = Scrapli(
-        host=host,
-        auth_username=username,
-        auth_password=password,
-        platform="cisco_iosxr",
-        auth_strict_key=False,
-        timeout_socket=45,
-        timeout_transport=45,
-        timeout_ops=90,
-    )
-    conn.open()
-    resp = conn.send_command("show running-config interface Loopback0", strip_prompt=False)
-    conn.close()
-    txt = resp.result or ""
-    for line in txt.splitlines():
-        m = re.search(r"ipv4 address (\d+\.\d+\.\d+\.\d+)", line)
-        if m:
-            return m.group(1)
-    return None
-
-
-def push_config(host: str, lines: list[str]):
-    """
-    Push BGP config to Cisco XR router using the same reliable workflow as ospf-wizard.py.
-    - Opens connection
-    - Sends all configuration lines
-    - Commits configuration (in config mode)
-    - Closes connection cleanly
-    """
-
-    print(f"📡 Pushing to {host} ...")
-
-    conn = Scrapli(
-        host=host,
-        auth_username="clab",
-        auth_password="clab@123",
-        platform="cisco_iosxr",
-        auth_strict_key=False,
-    )
-
-    try:
-        conn.open()
-
-        # --- Send configuration ---
-        conn.send_configs(lines)
-
-        # --- Commit while still in config mode ---
-        commit_result = conn.send_config("commit")
-        if "Uncommitted" in commit_result.result or "error" in commit_result.result.lower():
-            print(f"⚠️ Commit warning on {host}:\n{commit_result.result.strip()}")
-        else:
-            print(f"✅ Commit complete on {host}")
-
-        # Optional cleanup: exit to exec mode (not strictly needed)
-        conn.send_config("end")
-
-    except Exception as e:
-        print(f"❌ Failed on {host}: {e}")
-
-    finally:
-        # --- Ensure clean close ---
-        try:
-            conn.close()
-        except Exception:
-            try:
-                conn.transport.close()
-            except Exception:
-                pass
-
-
-def push_config_bak2(host: str, lines: list[str]):
-    """Push BGP config to XR router safely (same pattern as ospf-wizard)."""
-    print(f"📡 Pushing to {host} ...")
-
-    conn = Scrapli(
-        host=host,
-        auth_username="clab",
-        auth_password="clab@123",
-        platform="cisco_iosxr",
-        auth_strict_key=False,
-    )
-
-    try:
-        conn.open()
-        # Send the configuration lines
-        conn.send_configs(lines)
-        # Commit using send_config (inside config mode!)
-        conn.send_config("commit")
-        print(f"✅ Commit complete on {host}")
-    except Exception as e:
-        print(f"❌ Failed on {host}: {e}")
-    finally:
-        conn.close()
-
-
-def push_config_bak(host: str, lines: List[str], username="clab", password="clab@123"):
-    conn = Scrapli(
-        host=host,
-        auth_username=username,
-        auth_password=password,
-        platform="cisco_iosxr",
-        auth_strict_key=False,
-        timeout_socket=60,
-        timeout_ops=300,
-    )
-    conn.open()
-    conn.send_configs(lines)
-    conn.send_config("commit")
-    conn.close()
-
-# ---------------- Plan builder ----------------
-def build_bgp_plan(nodes_info: List[dict], asn: int) -> dict:
-    """
-    Build plan strictly per hierarchy (not link-limited):
-      crr <-> crr (mesh)
-      crr -> ccr/chr/sar (RR-to-Client)
-      chr -> dhr/dsr/ahr (RR-to-Client)
-      ahr -> asr (RR-to-Client)
-    """
-    plan: Dict[str, dict] = {}
-    role_map: Dict[str, List[dict]] = {}
-    for n in nodes_info:
-        role_map.setdefault(n["role"], []).append(n)
-
-    # Initialize plan skeleton
-    for n in nodes_info:
-        plan[n["name"]] = {
-            "node": n,
-            "asn": asn,
-            "router_id": n["loopback"],
-            "neighbors": [],
-        }
-
-    def add_pair(a: dict, b: dict, group_a_to_b: str, group_b_to_a: str):
-        """Add bidirectional neighbor relationship."""
-        if a["name"] != b["name"]:
-            plan[a["name"]]["neighbors"].append({
-                "peer": b["loopback"],
-                "peer_name": b["name"],
-                "peer_role": b["role"],
-                "group": group_a_to_b,
-            })
-            plan[b["name"]]["neighbors"].append({
-                "peer": a["loopback"],
-                "peer_name": a["name"],
-                "peer_role": a["role"],
-                "group": group_b_to_a,
-            })
-
-    # 1️⃣ CRR full-mesh
-    for a in role_map.get("crr", []):
-        for b in role_map.get("crr", []):
-            if a["name"] != b["name"]:
-                plan[a["name"]]["neighbors"].append({
-                    "peer": b["loopback"],
-                    "peer_name": b["name"],
-                    "peer_role": "crr",
-                    "group": "RR-Mesh",
-                })
-
-    # 2️⃣ CRR → CCR/CHR/SAR
-    for rr in role_map.get("crr", []):
-        for cl in role_map.get("ccr", []) + role_map.get("chr", []) + role_map.get("sar", []):
-            add_pair(rr, cl, "RR-to-Client", "Client-to-RR")
-
-    # 3️⃣ CHR → DHR/DSR/AHR
-    for rr in role_map.get("chr", []):
-        for cl in role_map.get("dhr", []) + role_map.get("dsr", []) + role_map.get("ahr", []):
-            add_pair(rr, cl, "RR-to-Client", "Client-to-RR")
-
-    # 4️⃣ AHR → ASR
-    for rr in role_map.get("ahr", []):
-        for cl in role_map.get("asr", []):
-            add_pair(rr, cl, "RR-to-Client", "Client-to-RR")
-
-    # ❌ CCR and CHR must *not* peer directly
-    # ❌ CCR and SAR must *not* peer directly
-    # So we skip any such relationships completely
-
-    # Deduplicate neighbors
-    for p in plan.values():
-        seen = set()
-        uniq = []
-        for nb in p["neighbors"]:
-            key = (nb["peer"], nb["group"])
-            if key not in seen:
-                seen.add(key)
-                uniq.append(nb)
-        p["neighbors"] = uniq
-
-    # Validation warnings (expected upstream)
-    expectations = {
-        "dhr": "chr",
-        "dsr": "chr",
-        "ahr": "chr",
-        "asr": "ahr",
-        "chr": "crr",
-        "ccr": "crr",
-        "sar": "crr",
-    }
-    for n in nodes_info:
-        role = n["role"]
-        if role in expectations:
-            expect = expectations[role]
-            nbs = plan[n["name"]]["neighbors"]
-            has_up = any(nb["peer_role"] == expect and nb["group"] == "Client-to-RR" for nb in nbs)
-            if not has_up:
-                print(f"⚠️  Warning: {n['name']} ({role}) has no upstream {expect.upper()} peer in plan!")
-
-    return plan
-
-
-
-def build_bgp_plan_bak2(nodes_info: List[dict], asn: int) -> dict:
-    """
-    Build plan strictly per hierarchy (not link-limited):
-      crr <-> crr (mesh)
-      crr -> ccr/chr/sar (RR-to-Client)
-      ccr -> chr (RR-to-Client)
-      chr -> dhr/dsr/ahr (RR-to-Client), and chr -> crr (Client-to-RR)
-      ahr -> asr (RR-to-Client), and ahr -> chr (Client-to-RR)
-      dhr/dsr -> chr (Client-to-RR)
-      asr -> ahr (Client-to-RR)
-    """
-    plan: Dict[str, dict] = {}
-    role_map: Dict[str, List[dict]] = {}
-    for n in nodes_info:
-        role_map.setdefault(n["role"], []).append(n)
-
-    # init skeleton
-    for n in nodes_info:
-        plan[n["name"]] = {
-            "node": n,
-            "asn": asn,
-            "router_id": n["loopback"],
-            "neighbors": [],
-        }
-
-    def add_pair(a: dict, b: dict, group_a_to_b: str, group_b_to_a: str):
-        """Bidirectional neighbor relationship."""
-        if a["name"] != b["name"]:
-            plan[a["name"]]["neighbors"].append({
-                "peer": b["loopback"],
-                "peer_name": b["name"],
-                "peer_role": b["role"],
-                "group": group_a_to_b,
-            })
-            plan[b["name"]]["neighbors"].append({
-                "peer": a["loopback"],
-                "peer_name": a["name"],
-                "peer_role": a["role"],
-                "group": group_b_to_a,
-            })
-
-    # 1️⃣ CRR full mesh
-    for a in role_map.get("crr", []):
-        for b in role_map.get("crr", []):
-            if a["name"] != b["name"]:
-                plan[a["name"]]["neighbors"].append({
-                    "peer": b["loopback"],
-                    "peer_name": b["name"],
-                    "peer_role": "crr",
-                    "group": "RR-Mesh",
-                })
-
-    # 2️⃣ CRR → CCR/CHR/SAR
-    for rr in role_map.get("crr", []):
-        for cl in role_map.get("ccr", []) + role_map.get("chr", []) + role_map.get("sar", []):
-            add_pair(rr, cl, "RR-to-Client", "Client-to-RR")
-
-    # 3️⃣ CHR → DHR/DSR/AHR
-    for rr in role_map.get("chr", []):
-        for cl in role_map.get("dhr", []) + role_map.get("dsr", []) + role_map.get("ahr", []):
-            add_pair(rr, cl, "RR-to-Client", "Client-to-RR")
-
-    # 4️⃣ AHR → ASR
-    for rr in role_map.get("ahr", []):
-        for cl in role_map.get("asr", []):
-            add_pair(rr, cl, "RR-to-Client", "Client-to-RR")
-
-    # 5️⃣ CHR are clients of CCR
-    for up in role_map.get("ccr", []):
-        for cl in role_map.get("chr", []):
-            add_pair(up, cl, "RR-to-Client", "Client-to-RR")
-
-    # ❌ DO NOT peer CCR ↔ SAR
-    # 6️⃣ SAR are clients of CCR only if explicitly allowed (disabled per your correction)
-    # Previously:
-    # for up in role_map.get("ccr", []):
-    #     for cl in role_map.get("sar", []):
-    #         add_pair(up, cl, "RR-to-Client", "Client-to-RR")
-
-    # Deduplicate
-    for p in plan.values():
-        seen = set()
-        uniq = []
-        for nb in p["neighbors"]:
-            key = (nb["peer"], nb["group"])
-            if key not in seen:
-                seen.add(key)
-                uniq.append(nb)
-        p["neighbors"] = uniq
-
-    # Validation warnings
-    expectations = {
-        "dhr": "chr",
-        "dsr": "chr",
-        "ahr": "chr",
-        "asr": "ahr",
-        "chr": "ccr",
-        "sar": "ccr",
-        "ccr": "crr",
-    }
-    for n in nodes_info:
-        role = n["role"]
-        if role in expectations:
-            expect = expectations[role]
-            nbs = plan[n["name"]]["neighbors"]
-            has_up = any(nb["peer_role"] == expect and nb["group"] == "Client-to-RR" for nb in nbs)
-            if not has_up:
-                print(f"⚠️  Warning: {n['name']} ({role}) has no upstream {expect.upper()} peer in plan!")
-
-    return plan
-
-
-
-
-def build_bgp_plan_bak(nodes_info: List[dict], asn: int) -> dict:
-    """
-    Build plan strictly per hierarchy (not link-limited):
-      crr <-> crr (mesh)
-      crr -> ccr/chr/sar (RR-to-Client)
-      ccr -> chr/sar (Client-to-RR)
-      chr -> dhr/dsr/ahr (RR-to-Client), and chr -> crr (Client-to-RR)
-      ahr -> asr (RR-to-Client), and ahr -> chr (Client-to-RR)
-      dhr/dsr -> chr (Client-to-RR)
-      asr -> ahr (Client-to-RR)
-    """
-    plan: Dict[str, dict] = {}
-    role_map: Dict[str, List[dict]] = {}
-    for n in nodes_info:
-        role_map.setdefault(n["role"], []).append(n)
-
-    # init skeleton
-    for n in nodes_info:
-        plan[n["name"]] = {
-            "node": n,
-            "asn": asn,
-            "router_id": n["loopback"],
-            "neighbors": [],  # list of {peer, peer_name, peer_role, group}
-        }
-
-    def add_pair(a: dict, b: dict, group_a_to_b: str, group_b_to_a: str):
-        """Bidirectional neighbor relationship."""
-        if a["name"] != b["name"]:
-            plan[a["name"]]["neighbors"].append({
-                "peer": b["loopback"], "peer_name": b["name"], "peer_role": b["role"], "group": group_a_to_b
-            })
-            plan[b["name"]]["neighbors"].append({
-                "peer": a["loopback"], "peer_name": a["name"], "peer_role": a["role"], "group": group_b_to_a
-            })
-
-    # 1) CRR full-mesh
-    for a in role_map.get("crr", []):
-        for b in role_map.get("crr", []):
-            if a["name"] != b["name"]:
-                plan[a["name"]]["neighbors"].append({
-                    "peer": b["loopback"], "peer_name": b["name"], "peer_role": "crr", "group": "RR-Mesh"
-                })
-
-    # 2) CRR as RR for CCR/CHR/SAR
-    for rr in role_map.get("crr", []):
-        for cl in role_map.get("ccr", []) + role_map.get("chr", []) + role_map.get("sar", []):
-            add_pair(rr, cl, "RR-to-Client", "Client-to-RR")
-
-    # 3) CHR as RR for DHR/DSR/AHR
-    for rr in role_map.get("chr", []):
-        for cl in role_map.get("dhr", []) + role_map.get("dsr", []) + role_map.get("ahr", []):
-            add_pair(rr, cl, "RR-to-Client", "Client-to-RR")
-
-    # 4) AHR as RR for ASR
-    for rr in role_map.get("ahr", []):
-        for cl in role_map.get("asr", []):
-            add_pair(rr, cl, "RR-to-Client", "Client-to-RR")
-
-    # 5) CHR are *clients* of CCR (already partially handled by #2; keep explicit)
-    for up in role_map.get("ccr", []):
-        for cl in role_map.get("chr", []):
-            add_pair(up, cl, "RR-to-Client", "Client-to-RR")
-
-    # 6) SAR are clients of CCR (explicit)
-    for up in role_map.get("ccr", []):
-        for cl in role_map.get("sar", []):
-            add_pair(up, cl, "RR-to-Client", "Client-to-RR")
-
-    # Deduplicate (peer, group)
-    for p in plan.values():
-        seen = set()
-        uniq = []
-        for nb in p["neighbors"]:
-            key = (nb["peer"], nb["group"])
-            if key not in seen:
-                seen.add(key)
-                uniq.append(nb)
-        p["neighbors"] = uniq
-
-    # Validation warnings for missing expected RR
-    expectations = {
-        "dhr": "chr",
-        "dsr": "chr",
-        "ahr": "chr",
-        "asr": "ahr",
-        "chr": "ccr",
-        "sar": "ccr",
-        "ccr": "crr",
-    }
-    for n in nodes_info:
-        role = n["role"]
-        if role in expectations:
-            expect = expectations[role]
-            nbs = plan[n["name"]]["neighbors"]
-            has_up = any(nb["peer_role"] == expect and nb["group"] == "Client-to-RR" for nb in nbs)
-            if not has_up:
-                print(f"⚠️  Warning: {n['name']} ({role}) has no upstream {expect.upper()} peer in plan!")
-
-    return plan
-
-# ---------------- Config generation ----------------
-def generate_config_lines(entry: dict) -> List[str]:
-    node = entry["node"]
-    role = node["role"]
-    rid = entry["router_id"]
-    asn = entry["asn"]
-    nbs = entry["neighbors"]
-
-    # --- Base BGP config identical on all routers ---
+LOOPBACK0_NET = "1.1.1.0/24"
+EXPORT_DIR = "bgp-wizard_configs"
+
+ROLES = ("crr", "ccr", "chr", "sar", "dhr", "dsr", "ahr", "asr", "ce")
+
+# Route reflector -> clients
+CLIENTS = {
+    "crr": ("ccr", "chr", "sar"),
+    "chr": ("dhr", "dsr", "ahr"),
+    "ahr": ("asr",),
+}
+
+# (role, role of the peer) -> group
+GROUP_OF = {
+    ("crr", "crr"): "CRR-to-CRR",
+    **{("crr", client): "CRR-to-C-Clients" for client in CLIENTS["crr"]},
+    ("ccr", "crr"): "CCR_SAR-to-CRR",
+    ("sar", "crr"): "CCR_SAR-to-CRR",
+    ("chr", "crr"): "CHR-to-CRR",
+    **{("chr", client): "CHR-to-D-Clients" for client in CLIENTS["chr"]},
+    ("dhr", "chr"): "DHR_DSR-to-CHR",
+    ("dsr", "chr"): "DHR_DSR-to-CHR",
+    ("ahr", "chr"): "AHR-to-CHR",
+    ("ahr", "asr"): "AHR-to-A-Clients",
+    ("asr", "ahr"): "ASR-to-AHR",
+}
+# Groups of the flat network
+FLAT_REFLECTOR = "RR-to-Clients"
+FLAT_CLIENT = "Clients-to-RR"
+
+# `clients`: the peers are route reflector clients, `nhself`: next-hop-self
+GROUPS = {
+    FLAT_REFLECTOR: {
+        "description": "Group for downstream peering to all RR Clients",
+        "clients": True, "nhself": False,
+    },
+    FLAT_CLIENT: {
+        "description": "Group for upstream peering to the Route-Reflector",
+        "clients": False, "nhself": True,
+    },
+    "CRR-to-CRR": {
+        "description": "Group for full mesh peering between all CRR routers",
+        "clients": False, "nhself": False,
+    },
+    "CRR-to-C-Clients": {
+        "description": "Group for downstream peering to all RR Clients in Core",
+        "clients": True, "nhself": True,
+    },
+    "CCR_SAR-to-CRR": {
+        "description": "Group for upstream peering from CCR and SAR to all CRR Route-Reflectors",
+        "clients": False, "nhself": True,
+    },
+    "CHR-to-D-Clients": {
+        "description": "Group for downstream peering to all RR Clients in Distribution",
+        "clients": True, "nhself": True,
+    },
+    "CHR-to-CRR": {
+        "description": "Group for upstream peering from CHR to all CRR Route-Reflectors",
+        "clients": False, "nhself": True,
+    },
+    "DHR_DSR-to-CHR": {
+        "description": "Group for upstream peering from DHR and DSR to all CHR Route-Reflectors",
+        "clients": False, "nhself": True,
+    },
+    "AHR-to-A-Clients": {
+        "description": "Group for downstream peering to all RR Clients in Access",
+        "clients": True, "nhself": True,
+    },
+    "AHR-to-CHR": {
+        "description": "Group for upstream peering from AHR to all CHR Route-Reflectors",
+        "clients": False, "nhself": True,
+    },
+    "ASR-to-AHR": {
+        "description": "Group for upstream peering from ASR to all AHR Route-Reflectors",
+        "clients": False, "nhself": True,
+    },
+}
+
+
+# Each function returns the configuration of one router. The indentation is only for
+# the export.
+
+def config_iosxr(router: dict) -> list:
+    asn, rid = router["asn"], router["rid"]
     lines = [
+        "route-policy RP_BGPLU_Lo0",
+        f"  if destination in ({LOOPBACK0_NET} ge 32 le 32) then",
+        "    pass",
+        "  else",
+        "    drop",
+        "  endif",
+        "end-policy",
         f"router bgp {asn}",
         " nsr",
         " timers bgp 30 90",
@@ -613,219 +237,335 @@ def generate_config_lines(entry: dict) -> List[str]:
         " bgp graceful-restart",
         " bgp log neighbor changes detail",
         " ibgp policy out enforce-modifications",
-        " !",
         " address-family ipv4 unicast",
         f"  network {rid}/32",
         "  allocate-label route-policy RP_BGPLU_Lo0",
-        " !",
         " address-family vpnv4 unicast",
         "  nexthop trigger-delay critical 0",
-        " !",
         " address-family vpnv6 unicast",
         "  nexthop trigger-delay critical 0",
-        " !",
-        "!"
     ]
-
-    # --- Neighbor-group generator helper ---
-    def add_group(name, desc, rrclient=False, nhself=False):
-        nonlocal lines
-        lines.extend([
+    for name in router["groups"]:
+        group = GROUPS[name]
+        lines += [
             f" neighbor-group {name}",
             f"  remote-as {asn}",
             f"  password clear {BGP_PASSWORD}",
             "  update-source Loopback0",
-            f"  description {desc}",
-            "  !",
-            "  address-family ipv4 labeled-unicast",
-        ])
-        if rrclient:
-            lines.append("   route-reflector-client")
-        if nhself:
-            lines.append("   next-hop-self")
-        lines += ["  !", "  address-family vpnv4 unicast"]
-        if rrclient:
-            lines += ["   multipath", "   route-reflector-client"]
-        if nhself:
-            lines.append("   next-hop-self")
-        lines += ["  !", "  address-family vpnv6 unicast"]
-        if rrclient:
-            lines += ["   multipath", "   route-reflector-client"]
-        if nhself:
-            lines.append("   next-hop-self")
-        lines += ["  !", " !"]
-
-    # --- Neighbor-group sets per role ---
-    if role == "crr":
-        add_group("CRR-to-CRR", "Group for full mesh peering between all CRR routers")
-        add_group(
-            "CRR-to-C-Clients",
-            "Group for downstream peering to all RR Clients in Core",
-            rrclient=True,
-            nhself=True,
-        )
-    elif role in ("ccr", "sar"):
-        add_group(
-            "CCR_SAR-to-CRR",
-            "Group for upstream peering from CCR and SAR to all CRR Route-Reflectors",
-            nhself=True,
-        )
-    elif role == "chr":
-        add_group(
-            "CHR-to-D-Clients",
-            "Group for downstream peering to all RR Clients in Distribution",
-            rrclient=True,
-            nhself=True,
-        )
-        add_group(
-            "CHR-to-CRR",
-            "Group for upstream peering from CHR to all CRR Route-Reflectors",
-            nhself=True,
-        )
-    elif role in ("dhr", "dsr"):
-        add_group(
-            "DHR_DSR-to-CHR",
-            "Group for upstream peering from DHR and DSR to all CHR Route-Reflectors",
-            nhself=True,
-        )
-    elif role == "ahr":
-        add_group(
-            "AHR-to-A-Clients",
-            "Group for downstream peering to all RR Clients in Access",
-            rrclient=True,
-            nhself=True,
-        )
-        add_group(
-            "AHR-to-CHR",
-            "Group for upstream peering from AHR to all CHR Route-Reflectors",
-            nhself=True,
-        )
-    elif role == "asr":
-        add_group(
-            "ASR-to-AHR",
-            "Group for upstream peering from ASR to all AHR Route-Reflectors",
-            nhself=True,
-        )
-
-    # --- Neighbor assignments ---
-    def group_for(local: str, peer_role: str, rel_group: str) -> str:
-        if local == "crr":
-            return "CRR-to-CRR" if peer_role == "crr" else "CRR-to-C-Clients"
-        if local in ("ccr", "sar"):
-            return "CCR_SAR-to-CRR"
-        if local == "chr":
-            return "CHR-to-D-Clients" if rel_group == "RR-to-Client" else "CHR-to-CRR"
-        if local in ("dhr", "dsr"):
-            return "DHR_DSR-to-CHR"
-        if local == "ahr":
-            return "AHR-to-A-Clients" if peer_role == "asr" else "AHR-to-CHR"
-        if local == "asr":
-            return "ASR-to-AHR"
-        return "UNKNOWN"
-
-    for nb in nbs:
-        nb_ip = nb["peer"]
-        nb_name = nb["peer_name"]
-        nb_role = nb["peer_role"]
-        rel = nb["group"]
-        grp = group_for(role, nb_role, rel)
-        lines += [
-            f" neighbor {nb_ip}",
-            f"  use neighbor-group {grp}",
-            f"  description To {nb_name} with Loopback0 {nb_ip}",
-            " !",
+            f"  description {group['description']}",
         ]
-
-    # --- Route-policy for this router’s own Loopback0 ---
-    lines.extend([
-        "!",
-        "route-policy RP_BGPLU_Lo0",
-        #f"  if destination in ({rid}/32) then",
-        f"  if destination in ({DEFAULT_LOOPBACK0_NET} ge 32 le 32) then",
-        "    pass",
-        "  else",
-        "    drop",
-        "  endif",
-        "end-policy",
-        "!"
-    ])
-
+        for family in ("ipv4 labeled-unicast", "vpnv4 unicast", "vpnv6 unicast"):
+            lines.append(f"  address-family {family}")
+            if group["clients"]:
+                if family != "ipv4 labeled-unicast":
+                    lines.append("   multipath")
+                lines.append("   route-reflector-client")
+            if group["nhself"]:
+                lines.append("   next-hop-self")
+    for peer in router["peers"]:
+        lines += [
+            f" neighbor {peer['rid']}",
+            f"  use neighbor-group {peer['group']}",
+            f"  description To {peer['name']} with Loopback0 {peer['rid']}",
+        ]
     return lines
 
-# ---------------- Main ----------------
+
+def config_vrp(router: dict) -> list:
+    asn, rid = router["asn"], router["rid"]
+    lines = [
+        f"mpls lsr-id {rid}",
+        "mpls",
+        " quit",
+        f"bgp {asn}",
+        f" router-id {rid}",
+        " timer keepalive 30 hold 90",
+        " graceful-restart",
+        " graceful-restart timer restart 120",
+        # Like on Cisco, a session only has the address families listed below
+        " undo default ipv4-unicast",
+    ]
+    for name in router["groups"]:
+        lines += [
+            f" group {name} internal",
+            f" peer {name} description {GROUPS[name]['description']}",
+            f" peer {name} connect-interface LoopBack0",
+            f" peer {name} password cipher {BGP_PASSWORD}",
+        ]
+    for peer in router["peers"]:
+        lines += [
+            f" peer {peer['rid']} as-number {asn}",
+            f" peer {peer['rid']} group {peer['group']}",
+            f" peer {peer['rid']} description To {peer['name']} with Loopback0 {peer['rid']}",
+        ]
+    for family in ("ipv4-family labeled-unicast", "ipv4-family vpnv4", "ipv6-family vpnv6"):
+        lines.append(f" {family}")
+        if family == "ipv4-family labeled-unicast":
+            lines.append(f"  network {rid} 255.255.255.255")
+        elif any(GROUPS[name]["clients"] for name in router["groups"]):
+            lines.append("  undo policy vpn-target")
+        for name in router["groups"]:
+            lines.append(f"  peer {name} enable")
+            if GROUPS[name]["clients"]:
+                lines.append(f"  peer {name} reflect-client")
+            if GROUPS[name]["nhself"]:
+                lines.append(f"  peer {name} next-hop-local")
+        # Enables the peer in the family as well. Enabling the group is not enough.
+        lines += [f"  peer {peer['rid']} group {peer['group']}" for peer in router["peers"]]
+        lines.append("  quit")
+    return lines + [" quit"]
+
+
+# `show` reads the existing BGP configuration, `config` returns the new one.
+# `before` and `after` are sent around it: VRP asks for confirmation when a peer is
+# added to an address family, except in the machine-to-machine mode.
+KINDS = {
+    "cisco_xrd": {"show": "show running-config router bgp", "config": config_iosxr},
+    "huawei_vrp": {
+        "show": "display current-configuration configuration bgp",
+        "config": config_vrp,
+        "before": ["run mmi-mode enable"],
+        "after": ["run undo mmi-mode enable"],
+    },
+}
+
+
+def router_role(name: str) -> str:
+    """Return the role for the short router name."""
+    for role in ROLES:
+        if name.lower().startswith(role):
+            return role
+    return "other"
+
+
+def ask_as() -> int:
+    """Ask for the AS number."""
+    answer = input(f"Enter BGP AS [default {DEFAULT_AS}]: ").strip() or str(DEFAULT_AS)
+    if not re.fullmatch(r"[0-9]+", answer) or not 0 < int(answer) < 2**32 - 1:
+        sys.exit(f"❌ '{answer}' is not a valid AS number")
+    return int(answer)
+
+
+def read_router(conn, router: dict) -> dict:
+    """Read the loopback IPv4 address and the AS of an existing BGP configuration, if any."""
+    addresses = [a for a in loopback_addresses(conn, router["kind"]) if "." in a]
+    if not addresses:
+        raise RuntimeError("no loopback IPv4 address, run loop-the-loop.py first")
+    found = re.search(
+        r"^(?:router )?bgp (\d+(?:\.\d+)?)\s*$", show(conn, KINDS[router["kind"]]["show"]),
+        re.MULTILINE,
+    )
+    existing = found.group(1) if found else None
+    if existing and "." in existing:  # asdot notation
+        high, low = existing.split(".")
+        existing = int(high) * 65536 + int(low)
+    return {
+        "rid": str(ipaddress.IPv4Address(addresses[0])),
+        "existing": int(existing) if existing else None,
+    }
+
+
+def session_group(name: str, peer_name: str, routers: dict, reflector: str):
+    """Return the group of a session, None for no session. See plan_bgp()."""
+    if not reflector:
+        return GROUP_OF.get((routers[name]["role"], routers[peer_name]["role"]))
+    if name == reflector:
+        return FLAT_REFLECTOR
+    return FLAT_CLIENT if peer_name == reflector else None
+
+
+def plan_bgp(routers: dict, reflector: str = None):
+    """
+    Add `peers` [{"name", "rid", "group"}, ...] and `groups` [name, ...] to the routers.
+
+    reflector: the route reflector of a flat network, None for the hierarchy by role
+    """
+    for name, router in routers.items():
+        router["peers"] = []
+        for peer_name, peer in routers.items():
+            if peer_name == name:
+                continue
+            group = session_group(name, peer_name, routers, reflector)
+            if group:
+                router["peers"].append({"name": peer_name, "rid": peer["rid"], "group": group})
+        router["groups"] = list(dict.fromkeys(peer["group"] for peer in router["peers"]))
+
+
+def print_topology(routers: dict, links: list):
+    """Show the numbered routers with their links."""
+    print("\n🗺️ Topology:")
+    for number, (name, router) in enumerate(routers.items(), 1):
+        print(f"{number}) {name} ({router['kind']}) Loopback0={router['rid']}")
+        for ends in links:
+            for (node, iface), (peer, peer_iface) in (ends, ends[::-1]):
+                if node == name and peer in routers:
+                    print(f"      {device_interface(router['kind'], iface)} ↔ {peer} "
+                          f"{device_interface(routers[peer]['kind'], peer_iface)}")
+
+
+def ask_reflector(routers: dict) -> str:
+    """Ask for the route reflector of the flat network and return its name."""
+    names = list(routers)
+    while True:
+        answer = input(f"\nWhich device shall be the route reflector? (1-{len(names)} or name): ")
+        answer = answer.strip()
+        if answer in names:
+            return answer
+        if re.fullmatch(r"[0-9]+", answer) and 1 <= int(answer) <= len(names):
+            return names[int(answer) - 1]
+        print(f"⚠️ '{answer}' is not in the list")
+
+
+def check_hierarchy(routers: dict):
+    """Warn about routers without a route reflector."""
+    present = {router["role"] for router in routers.values()}
+    for reflector, clients in CLIENTS.items():
+        for name, router in routers.items():
+            if router["role"] in clients and reflector not in present:
+                print(f"⚠️ {name} has no route reflector, there is no {reflector}* router")
+
+
+def print_plan(routers: dict):
+    """Show the planned sessions of all routers."""
+    print("\n🔎 Planned BGP sessions:")
+    for name, router in routers.items():
+        existing = ", BGP already configured" if router["existing"] else ""
+        role = router["role"]
+        if FLAT_REFLECTOR in router["groups"]:
+            role = "route reflector"
+        elif FLAT_CLIENT in router["groups"]:
+            role = "client"
+        print(f"- {name} ({router['kind']}) role={role} RID={router['rid']} "
+              f"AS={router['asn']}{existing}")
+        for peer in router["peers"]:
+            print(f"   {peer['rid']} ({peer['name']}) → group {peer['group']}")
+
+
+def export_configs(routers: dict):
+    """Write the configurations to EXPORT_DIR."""
+    directory = Path(EXPORT_DIR)
+    directory.mkdir(exist_ok=True)
+    for name, router in routers.items():
+        lines = KINDS[router["kind"]]["config"](router)
+        (directory / f"{name}.cfg").write_text("\n".join(lines) + "\n")
+    print(f"💾 Exported to {directory.resolve()}")
+
+
+def build_commands(conn, router: dict) -> tuple:
+    """Return the commands that configure BGP on one router, and a summary."""
+    spec = KINDS[router["kind"]]
+    commands = [line.strip() for line in spec["config"](router)]
+    commands = spec.get("before", []) + commands + spec.get("after", [])
+    return commands, (f"BGP {router['asn']} with {len(router['peers'])} peers configured "
+                      f"(RID={router['rid']})")
+
+
+def confirmed(question: str) -> bool:
+    return input(f"{question} (y/N): ").strip().lower() == "y"
+
+
 def main():
-    banner()
+    print("🧙 Welcome to the BGP Wizard")
+    print("This tool configures hierarchical iBGP on your Containerlab routers.\n")
 
-    data = run_containerlab_inspect()
-    lab = list(data.keys())[0]
-
-    include_ce = input("Include CE routers in BGP plan? (y/N): ").strip().lower() == "y"
-    as_str = input(f"Enter BGP AS [default {DEFAULT_AS}]: ").strip()
-    asn = int(as_str) if as_str.isdigit() else DEFAULT_AS
-
-    # Collect XRd nodes
-    nodes_raw = [n for n in data[lab] if n.get("kind") == "cisco_xrd"]
-
-    # Build base node info (name/host/role), then fetch loopbacks
-    nodes_info = []
-    for n in nodes_raw:
-        nm = short_name(n["name"], lab)
-        role = classify_router(nm)
-        if role == "ce" and not include_ce:
-            continue
-        host = n["ipv4_address"].split("/")[0]
-        nodes_info.append({"name": nm, "role": role, "host": host, "loopback": None})
-
-    if not nodes_info:
-        print("⚠️ No eligible XRd routers found.")
+    # --- Read the lab ---
+    inspected = run_containerlab_inspect()
+    lab_dir = lab_directory(inspected[0])
+    running = {node["name"] for node in inspected if node["state"] == "running"}
+    topology, links = load_topology(lab_dir, running)
+    if not topology:
+        print("⚠️ No running nodes found")
         return
+    unsupported = [
+        f"{name} ({node['kind']})" for name, node in topology.items() if node["kind"] not in KINDS
+    ]
+    if unsupported:
+        sys.exit(f"❌ The lab must consist of {' and '.join(KINDS)} nodes only. "
+                 f"Not supported: {', '.join(unsupported)}. Nothing was changed.")
+    routers = {name: {**node, "role": router_role(name)} for name, node in topology.items()}
 
-    # Pull Loopback0s
-    spin = Spinner("Collecting Loopback0 from routers")
-    spin.start()
-    for node in nodes_info:
-        node["loopback"] = get_loopback0_ip(node["host"])
-    spin.stop()
-
-    missing = [n for n in nodes_info if not n["loopback"]]
-    if missing:
-        print("\n❌ Missing Loopback0 on routers:")
-        for m in missing:
-            print(f" - {m['name']} ({m['host']})")
+    # --- Read the routers ---
+    print(f"🔍 Reading loopbacks and BGP of {len(routers)} routers...")
+    credentials = load_credentials(lab_dir)
+    results = read_nodes(routers, credentials, read_router)
+    failed = [name for name, result in results.items() if not result]
+    routers = {name: {**routers[name], **result} for name, result in results.items() if result}
+    if not routers:
         sys.exit(1)
 
-    # Build plan
-    plan = build_bgp_plan(nodes_info, asn)
+    existing = {name: router["existing"] for name, router in routers.items() if router["existing"]}
+    if existing:
+        print("\n⚠️ BGP is already configured on:")
+        for name, asn in existing.items():
+            print(f"   {name}: AS {asn}")
+        print("The script only adds configuration. If the route reflector, the mode or the "
+              "roles have\nchanged, stop and remove the old BGP configuration first.")
+        if not confirmed("Proceed anyway?"):
+            print("Stopped by user, nothing was changed.")
+            return
 
-    # Summary
-    print("\n🔎 Planned BGP allocations:")
-    for name, entry in plan.items():
-        node = entry["node"]
-        print(f"- {name} ({node['host']}) role={node['role']} RID={entry['router_id']} AS={asn}")
-        if not entry["neighbors"]:
-            print("   (no BGP peers planned)")
-        else:
-            for nb in entry["neighbors"]:
-                print(f"   {nb['peer']} ({nb['peer_name']}) → group {nb['group']}")
+    # --- Ask for mode and AS ---
+    print("\nSelect BGP mode:")
+    print("  a) Route reflector hierarchy by router names (the flat network is offered if "
+          "no name matches)")
+    print("  b) Flat network with one route reflector, which you select")
+    flat = input("Choose mode (a/b): ").strip().lower() == "b"
 
-    # Dry-run export
-    if input("\nExport planned configs to ./bgp-wizard_configs? (y/N): ").strip().lower() == "y":
-        out = Path("bgp-wizard_configs")
-        out.mkdir(exist_ok=True)
-        for name, entry in plan.items():
-            cfg = "\n".join(generate_config_lines(entry))
-            (out / f"{name}.cfg").write_text(cfg)
-        print(f"✅ Exported to {out.resolve()}")
+    if not flat:
+        roles = [router["role"] for router in routers.values()]
+        if not any((a, b) in GROUP_OF for i, a in enumerate(roles) for b in roles[i + 1:]):
+            if not confirmed("⚠️ No route reflector hierarchy found in the router names. "
+                             "Configure a flat network with one route reflector?"):
+                print("Aborted by user, nothing was changed.")
+                return
+            flat = True
+    if flat and any(router["role"] == "ce" for router in routers.values()):
+        if not confirmed("Include the customer routers (ce*)?"):
+            routers = {name: r for name, r in routers.items() if r["role"] != "ce"}
+    asn = ask_as()
+    for name, router in list(routers.items()):
+        router["asn"] = asn
+        if router["existing"] not in (None, asn):
+            print(f"❌ {name} ({router['kind']}): BGP is already configured with "
+                  f"AS {router['existing']}, remove it first")
+            failed.append(name)
+            del routers[name]
 
-    # Optional push
-    if input("\nPush configs to devices now? (y/N): ").strip().lower() == "y":
-        for name, entry in plan.items():
-            print(f"\n📡 Pushing to {name} ({entry['node']['host']}) ...")
-            lines = generate_config_lines(entry)
-            push_config(entry["node"]["host"], lines)
-            print(f"✅ Applied {len(lines)} lines to {name}")
+    # --- Plan ---
+    reflector = None
+    if flat and len(routers) > 1:
+        print_topology(routers, links)
+        reflector = ask_reflector(routers)
+    plan_bgp(routers, reflector)
+    if not flat:
+        check_hierarchy(routers)
+    for name in [name for name, router in routers.items() if not router["peers"]]:
+        print(f"🚫 Skipping {name} (role {routers[name]['role']}, no BGP peers)")
+        del routers[name]
+    if not routers:
+        print("⚠️ No routers to configure")
+        sys.exit(1 if failed else 0)
+    print_plan(routers)
+    if len({router["rid"] for router in routers.values()}) != len(routers):
+        sys.exit("❌ Duplicate router IDs, nothing was changed. Run loop-the-loop.py first.")
+    for name, router in routers.items():
+        if ipaddress.ip_address(router["rid"]) not in ipaddress.ip_network(LOOPBACK0_NET):
+            print(f"⚠️ {name}: {router['rid']} is not in LOOPBACK0_NET {LOOPBACK0_NET}, "
+                  "Cisco routers allocate no label for it")
+    for name in failed:
+        print(f"⏭️ {name} will not be configured, see above")
 
+    # --- Export and apply ---
+    if confirmed(f"\nExport the configurations to ./{EXPORT_DIR}?"):
+        export_configs(routers)
+    if not confirmed("\nProceed to push these configs to devices?"):
+        print("Aborted by user, nothing was changed on the devices.")
+        return
+    configure_nodes(list(routers.values()), credentials, build_commands)
+    if failed:
+        sys.exit(1)
     print("\n✅ Done.")
+
 
 if __name__ == "__main__":
     main()

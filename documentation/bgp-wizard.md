@@ -1,70 +1,114 @@
 bgp-wizard.py
-==============
+=============
 
-Automated BGP Configuration Generator and Deployer for Cisco IOS XR (Containerlab Environments)
+Configure hierarchical iBGP on the routers of a Containerlab lab.
 
 Overview
 --------
-This script automates the generation and deployment of hierarchical iBGP configurations across
-Cisco XRd routers running inside a Containerlab topology. It builds a complete BGP control-plane
-based on node naming conventions and known topology roles (CRR, CCR, CHR, DHR, DSR, AHR, ASR).
+- Reads the nodes from Containerlab and their loopback IPv4 addresses from the devices.
+  The loopback is the BGP router-id and the source of all sessions.
+- Plans iBGP sessions with route reflectors by the role of the routers, or a flat network
+  with one route reflector that you select.
+- Shows the plan and offers to export the configurations as files.
+- Asks for confirmation before anything is changed on the devices.
+- Commits and/or saves the configuration.
 
-The script establishes SSH connections to all routers via Scrapli, discovers their Loopback0 IP
-addresses (used as BGP Router-IDs), builds the BGP relationship hierarchy, and optionally pushes
-fully-rendered BGP configurations back to the routers.
+Supported kinds
+---------------
+cisco_xrd, huawei_vrp
 
-Features
---------
-- Automatic discovery of routers and roles from `containerlab inspect`
-- Hierarchical iBGP structure with route-reflectors and clients:
-  * Core (CRR, CCR, CHR, SAR)
-  * Distribution (DHR, DSR)
-  * Access (AHR, ASR)
-- Automatic full-mesh between CRR routers
-- Role-based BGP neighbor-group generation
-- Descriptive neighbor entries including peer hostname and loopback
-- Built-in IPv4, VPNv4, VPNv6, and BGP-LU configuration
-- Per-router route-policy `RP_BGPLU_Lo0` to allocate labels for all loopback0
--- DEFAULT_LOOPBACK0_NET set to 1.1.1.0/24 - specify your own if using other
-- Optional inclusion or exclusion of CE routers from analysis
-- Dry-run export of planned configurations to `./bgp-wizard_configs`
-- Optional live deployment (push to routers)
+The lab must consist of these kinds only. The script stops if it finds any other node.
 
-Configuration Template Highlights
----------------------------------
-Each router receives a full BGP configuration block that includes:
-- `router bgp <ASN>`
-- Graceful-restart and NSR configuration
-- Address-families: IPv4, VPNv4, VPNv6
-- `allocate-label route-policy RP_BGPLU_Lo0` for labeled unicast (BGP-LU)
-- Neighbor-groups dynamically created based on router role
-- Per-peer description lines: “To <hostname> with Loopback0 <IP>”
-- Per-router route-policy allocate labels for all loopback0
-
-Example Usage
--------------
-1. Ensure all XRd routers are running and reachable via SSH:
-   $ containerlab inspect
-
-2. Run the wizard:
-   $ ./bgp-wizard.py
-
-3. During execution, you will be prompted to:
-   - Decide whether CE routers should be analyzed.
-   - Review the planned BGP role and peering summary.
-   - Export configs (dry-run) or push them directly to devices.
-
-4. Generated configurations are stored under:
-   ./bgp-wizard_configs/<hostname>.cfg
-
-Dependencies
+Router roles
 ------------
-- Python 3.10+
-- Scrapli (network automation SSH library)
-- Containerlab CLI (`containerlab inspect --format json`)
+The role depends on the beginning of the node name in the *.clab.yml, upper or lower
+case. `clab-srv6-lab-crr1` is the node `crr1`.
+
+| Name       | Role                                        | Route reflector for      |
+|------------|---------------------------------------------|--------------------------|
+| `crr*`     | Core route reflector                        | `ccr*`, `chr*`, `sar*`   |
+| `ccr*`     | Core router                                 |                          |
+| `chr*`     | Core router with links to the distribution  | `dhr*`, `dsr*`, `ahr*`   |
+| `sar*`     | Service router                              |                          |
+| `dhr*`     | Distribution router                         |                          |
+| `dsr*`     | Distribution router                         |                          |
+| `ahr*`     | Access router, aggregates the `asr*`        | `asr*`                   |
+| `asr*`     | Access router                               |                          |
+| `ce*`      | Customer router                             |                          |
+| all others | other                                       |                          |
+
+These roles are more detailed than the categories of loop-the-loop.py and
+ospf-wizard.py. Names like `c1` or `d1` have no role here.
+
+Modes
+-----
+a) Route reflector hierarchy: every router peers with all route reflectors of its role,
+   see the table above. The `crr*` have a full mesh. Which routers are directly
+   connected does not matter. Routers without a peer, e.g. `ce*`, are skipped. If no
+   router has a peer, the flat network is offered.
+b) Flat network: one route reflector, all other routers are its clients, whatever their
+   names are. The script shows the routers with their links and asks which one shall be
+   the route reflector. There are no sessions between the clients. If there are `ce*`
+   routers, the script asks whether to include them.
+
+What is configured
+------------------
+- `bgp <AS>` with router-id, timers 30/90 and graceful restart, on Cisco also NSR
+- Address families of all sessions: IPv4 labeled-unicast (BGP-LU), VPNv4, VPNv6
+- The own loopback is announced in BGP-LU
+- A group per kind of session, e.g. `CHR-to-CRR`, with password, update source
+  and next-hop-self. The latter is not used between the `crr*`, and not by the route
+  reflector of the flat network, so that traffic does not take the way through it.
+- A description per neighbor: `To <node> with Loopback0 <address>`
+- Cisco IOS-XR: the route-policy `RP_BGPLU_Lo0` allocates labels for all loopbacks in
+  LOOPBACK0_NET
+- Huawei VRP: `mpls lsr-id` and `mpls`, which are required for BGP-LU, and
+  `undo policy vpn-target` on route reflectors to keep the VPN routes of the clients
+
+The sessions need IP reachability between the loopbacks, see ospf-wizard.py. BGP-LU
+also needs a labeled transport between the loopbacks, e.g. LDP, see lllegacy-labler.py.
+Without it Huawei VRP receives the BGP-LU routes, but does not use or reflect them.
+
+Defaults
+--------
+Change these constants in the script if needed:
+
+- DEFAULT_AS = 65000, can also be entered at the start
+- BGP_PASSWORD = "hurz123"
+- LOOPBACK0_NET = "1.1.1.0/24", as used by loop-the-loop.py
+
+Existing BGP configuration
+--------------------------
+At the start the script checks whether any router already has BGP. If so, it lists them
+and asks whether to proceed or stop.
+
+The script only adds configuration. Running it again without changes is fine. If the
+roles, the mode or the route reflector have changed, stop and remove the old BGP
+configuration first. Otherwise leftovers stay active. A router that has BGP with another
+AS than the one entered is reported and not configured.
+
+A node that fails is reported and does not stop the others. A node that cannot be
+read is not configured and not used as a peer. The exit code is 1 if any node failed.
+
+Usage
+-----
+1. Ensure the lab has addresses, loopbacks and OSPF:
+   noshutter.py, xnetter.py, loop-the-loop.py, ospf-wizard.py
+2. Run the script inside the Containerlab lab directory:
+
+    ./bgp-wizard.py
+
+The exported configurations are in `./bgp-wizard_configs/<node>.cfg`. They contain the
+BGP password in clear text.
+
+Requirements
+------------
+- Python 3.8+
+- Scrapli (`pip install scrapli scrapli-community`)
+- PyYAML (`pip install pyyaml`)
+- Containerlab installed and working
+- `clab_common.py` in the same directory
 
 Author
 ------
-Developed by Stephan B. and GPT Network Automation Assistant
-Version: 1.0
-Date: 2025-10-16
+Stephan
