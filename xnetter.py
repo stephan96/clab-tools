@@ -1,355 +1,401 @@
 #!/usr/bin/env python3
 """
 xnetter.py
+========================
 
-Assign point-to-point IPv4 /31 and IPv6 /127 addresses to links defined in the
-current containerlab *.clab.yml and apply them to devices (Cisco XRd).
+Assign point-to-point IPv4 /31 and IPv6 /127 addresses to all links of the
+current Containerlab lab and configure them on the devices.
 
-Behavior:
-- Run `containerlab inspect -f json` to get node names and mgmt IPs
-- Parse the *.clab.yml links
-- For each link (pair of endpoints) allocate next /31 from 10.0.0.0/24
-  and map IPv6 /127 from fc00::/7 by embedding IPv4 into low 32 bits
-- Translate short if names like "Gi0-0-0-1" -> "GigabitEthernet0/0/0/1"
-- Configure interfaces on Cisco XRd devices:
-    interface <iface>
-      ipv4 address 10.x.x.x 255.255.255.254
-      ipv6 address <fc00:...>/127
-      description To neighbor <peer_name> <peer_iface>
-      no shutdown
-    commit
+Supported kinds
+---------------
+| Containerlab kind    | Interface name on the device (`ethN` = container)  |
+|----------------------|----------------------------------------------------|
+| cisco_xrd            | Gi0-0-0-1 -> GigabitEthernet0/0/0/1                |
+| cisco_c8000v         | eth1 -> GigabitEthernet2                           |
+| cisco_csr1000v       | eth1 -> GigabitEthernet2                           |
+| cisco_vios           | eth1 -> GigabitEthernet0/1, eth4 -> ...1/0         |
+| huawei_vrp           | eth1 -> Ethernet3/0/1                              |
+| juniper_vjunosrouter | eth1 -> ge-0/0/0                                   |
+| nokia_srlinux        | e1-1 -> ethernet-1/1                               |
 
-Note: This script targets Cisco XRd nodes only. It can be extended for other
-vendors.
+Nodes of any other kind are not configured, but their links still get addresses
+and the supported end of such a link is configured.
+
+Steps
+-----
+1. Run `containerlab inspect -f json`
+2. Read the links from `clab-<lab>/topology-data.json`. Containerlab has already
+   translated interface aliases of the *.clab.yml there (e.g. `Gi3` -> `eth2`)
+3. Read the credentials from `clab-<lab>/ansible-inventory.yml`
+4. For each link allocate the next /31 from 10.10.10.0/24 and map it to an
+   IPv6 /127 by embedding the IPv4 address into the low 32 bits of fc00::
+5. Show the allocations and ask for confirmation
+6. Configure each node (in parallel): description `To neighbor <peer> <iface>`,
+   IPv4 and IPv6 address, no shutdown
+7. Commit and/or save the configuration
+
+Addresses that are already configured on these interfaces are replaced.
+
+Platform specifics
+------------------
+- Cisco vIOS L2: the ports are turned into routed ports (`no switchport`)
+- Nokia SR Linux: subinterface 0 is used and added to network-instance `default`
+- Juniper: unit 0 is used
+
+The save (Cisco IOS/IOS-XE, Huawei VRP, Nokia SR Linux) covers the whole running
+configuration, so unsaved changes made by hand are saved as well. Cisco XRd and
+Junos persist the configuration with the commit.
+
+A node that fails is reported and does not stop the others. The exit code is 1
+if any node failed.
+
+Requirements
+------------
+- Python 3.8+
+- Scrapli (`pip install scrapli scrapli-community`)
+- PyYAML (`pip install pyyaml`)
+- Containerlab installed and working
+
+Usage
+-----
+From inside your Containerlab lab directory:
+
+    xnetter.py
 """
 
-from pathlib import Path
-import subprocess
-import json
-import yaml
 import ipaddress
-from collections import defaultdict
-from scrapli import Scrapli
-from scrapli.exceptions import ScrapliException
+import json
+import re
+import subprocess
 import sys
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import yaml
+from scrapli import Scrapli
 
 # ---------- CONFIG ----------
 IPV4_POOL = ipaddress.ip_network("10.10.10.0/24")
 IPV4_PREFIXLEN = 31
 IPV6_BASE = ipaddress.IPv6Address("fc00::")
 IPV6_PREFIXLEN = 127
-
-XRD_USERNAME = "clab"
-XRD_PASSWORD = "clab@123"
 # ----------------------------
 
-def run_containerlab_inspect():
-    """Run containerlab inspect -f json and return parsed JSON."""
-    try:
-        r = subprocess.run(
-            ["containerlab", "inspect", "-f", "json"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-    except subprocess.CalledProcessError as e:
-        print("❌ containerlab inspect failed:", e.stderr or e)
-        sys.exit(2)
-    try:
-        data = json.loads(r.stdout)
-    except Exception as e:
-        print("❌ Failed to parse containerlab inspect JSON:", e)
-        sys.exit(2)
-    return data
+# How to configure each platform.
+# `port`      maps the regex groups of a container interface name to the device name
+# `interface` is sent per link, with {iface}, {peer}, {peer_iface}, {ipv4}, {ipv6}
+# `save`      lists (input, expected prompt) pairs, an empty prompt being the
+#             normal CLI prompt, and `saved` is the text that confirms the save
+CISCO_IOS = {
+    "platform": "cisco_iosxe",
+    "port_re": r"eth(\d+)",
+    "port": lambda n: f"GigabitEthernet{int(n) + 1}",
+    "interface": [
+        "interface {iface}",
+        "description To neighbor {peer} {peer_iface}",
+        "ip address {ipv4} 255.255.255.254",
+        "no ipv6 address",
+        "ipv6 address {ipv6}/127",
+        "no shutdown",
+    ],
+    "commit": [],
+    "save": [("write memory", "")],
+    "saved": "[OK]",
+}
 
-def find_clab_yaml():
-    """Find a single *.clab.yml file in cwd and return Path."""
-    files = list(Path.cwd().glob("*.clab.yml"))
-    if not files:
-        print("❌ No .clab.yml file found in current directory.")
-        sys.exit(1)
-    if len(files) > 1:
-        print("❌ Multiple .clab.yml files found; please run inside a single lab folder.")
-        for f in files:
-            print(" -", f)
-        sys.exit(1)
-    return files[0]
+KINDS = {
+    "cisco_xrd": {
+        "platform": "cisco_iosxr",
+        "port_re": r"Gi(\d+)-(\d+)-(\d+)-(\d+)",
+        "port": lambda *n: "GigabitEthernet" + "/".join(n),
+        "interface": [
+            "interface {iface}",
+            "description To neighbor {peer} {peer_iface}",
+            "ipv4 address {ipv4} 255.255.255.254",
+            "no ipv6 address",
+            "ipv6 address {ipv6}/127",
+            "no shutdown",
+        ],
+        "commit": ["commit"],
+    },
+    "cisco_c8000v": CISCO_IOS,
+    "cisco_csr1000v": CISCO_IOS,
+    "cisco_vios": {
+        **CISCO_IOS,
+        # Four ports per slot, GigabitEthernet0/0 is the management port
+        "port": lambda n: f"GigabitEthernet{int(n) // 4}/{int(n) % 4}",
+        # IOS 15.2 only offers SHA-1 algorithms, which OpenSSH disables by default
+        "ssh_options": [
+            "-o", "KexAlgorithms=+diffie-hellman-group14-sha1",
+            "-o", "HostKeyAlgorithms=+ssh-rsa",
+        ],
+    },
+    "huawei_vrp": {
+        "platform": "huawei_vrp",
+        "port_re": r"eth(\d+)",
+        "port": lambda n: f"Ethernet3/0/{n}",
+        "interface": [
+            "interface {iface}",
+            "description To neighbor {peer} {peer_iface}",
+            "ip address {ipv4} 31",
+            "ipv6 enable",
+            "undo ipv6 address",
+            "ipv6 address {ipv6}/127",
+            "undo shutdown",
+            "quit",
+        ],
+        "commit": ["commit"],
+        # Leaving the system view with uncommitted changes would ask for confirmation
+        "abort": "clear configuration candidate",
+        "save": [("save", "[Y/N]"), ("y", "")],
+        "saved": "successfully",
+    },
+    "juniper_vjunosrouter": {
+        "platform": "juniper_junos",
+        "port_re": r"eth(\d+)",
+        "port": lambda n: f"ge-0/0/{int(n) - 1}",
+        "interface": [
+            'set interfaces {iface} description "To neighbor {peer} {peer_iface}"',
+            "set interfaces {iface} unit 0 family inet address {ipv4}/31",
+            "set interfaces {iface} unit 0 family inet6 address {ipv6}/127",
+            "delete interfaces {iface} disable",
+        ],
+        "commit": ["commit"],
+    },
+    "nokia_srlinux": {
+        "platform": "nokia_srlinux",
+        "port_re": r"e(\d+)-(\d+)(?:-(\d+))?",
+        "port": lambda *n: "ethernet-" + "/".join(x for x in n if x),
+        "interface": [
+            'set / interface {iface} admin-state enable description "To neighbor {peer} {peer_iface}"',
+            "delete / interface {iface} subinterface 0 ipv4 address *",
+            "delete / interface {iface} subinterface 0 ipv6 address *",
+            "set / interface {iface} subinterface 0 admin-state enable",
+            "set / interface {iface} subinterface 0 ipv4 admin-state enable address {ipv4}/31",
+            "set / interface {iface} subinterface 0 ipv6 admin-state enable address {ipv6}/127",
+            "set / network-instance default type default admin-state enable interface {iface}.0",
+        ],
+        "commit": ["commit stay"],
+        "save": [("save startup", "")],
+        "saved": "Saved current running configuration",
+    },
+}
 
-def load_links_from_yaml(yml_path: Path):
-    """Load links list from clab YAML. Support several plausible structures."""
-    raw = yaml.safe_load(yml_path.read_text())
-    # Prefer top-level "links"
-    if isinstance(raw, dict):
-        if "links" in raw:
-            return raw["links"]
-        # some clab topologies have the topology under "topology" key
-        if "topology" in raw and isinstance(raw["topology"], dict) and "links" in raw["topology"]:
-            return raw["topology"]["links"]
-    # fallback: try to find any 'links' key recursively
-    def find_links(obj):
-        if isinstance(obj, dict):
-            for k, v in obj.items():
-                if k == "links":
-                    return v
-                res = find_links(v)
-                if res is not None:
-                    return res
-        if isinstance(obj, list):
-            for item in obj:
-                res = find_links(item)
-                if res is not None:
-                    return res
-        return None
-    links = find_links(raw)
-    if links is None:
-        print("❌ No links section found in YAML.")
-        sys.exit(1)
-    return links
+# Errors that scrapli does not flag as failed on its own: "Parsing error:" and
+# "Error:" on SR Linux, "error:" on Junos and "% Failed to commit" on IOS-XR
+EXTRA_ERRORS = ["error:", "Error:", "Failed to commit"]
 
-def parse_endpoint(ep):
-    """
-    Parse an endpoint entry. Accepts forms:
-      - mapping: { hostname: "Gi0-0-0-1" }  (PyYAML will give a dict)
-      - string: "hostname:Gi0-0-0-1"
-    Returns tuple (hostname, short_iface)
-    """
-    if isinstance(ep, dict):
-        # first key/value
-        for k, v in ep.items():
-            return str(k), str(v)
-    if isinstance(ep, str):
-        if ":" in ep:
-            host, iface = ep.split(":", 1)
-            return host.strip(), iface.strip()
-    raise ValueError(f"Unsupported endpoint format: {ep!r}")
 
-def short_if_to_real_if(short_if: str) -> str:
-    """
-    Translate Gi0-0-0-1 -> GigabitEthernet0/0/0/1
-    Also accept Gi0/0/0/1 and return normalized GigabitEthernet...
-    """
-    s = short_if.strip()
-    # if already looks like GigabitEthernet keep it
-    if s.lower().startswith("gigabit"):
-        return s
-    # common shorthand starting with Gi or gi
-    if s.startswith("Gi") or s.startswith("gi"):
-        body = s[2:]
-        # allow either '-' or '/' separators
-        body = body.replace("-", "/")
-        return "GigabitEthernet" + body
-    # fallback return as-is
-    return s
+def run_containerlab_inspect() -> list:
+    """Run `containerlab inspect` and return list of nodes."""
+    result = subprocess.run(
+        ["containerlab", "inspect", "-f", "json"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        sys.exit(f"❌ containerlab inspect failed: {result.stderr}")
+    # Take first value (lab name key)
+    return list(json.loads(result.stdout).values())[0]
 
-def allocate_ipv4_ipv6_pairs(links_count):
-    """
-    Generate a list of (ipv4_network, [a,b]) pairs for each link using /31 subnets
-    within IPV4_POOL. Also compute corresponding IPv6 addresses by embedding
-    IPv4 integer inside IPV6_BASE low 32 bits. Returns generator of tuples:
-    (ipv4_net (IPv4Network), ipv4_addr_a (IPv4Address), ipv4_addr_b, ipv6_addr_a (IPv6Address), ipv6_addr_b)
-    """
-    subnets = IPV4_POOL.subnets(new_prefix=IPV4_PREFIXLEN)
-    for net in subnets:
-        # net is IPv4Network with 2 addresses for /31
-        # get both addresses
-        addrs = list(net.hosts()) if list(net.hosts()) else list(net)
-        # sometimes hosts() for /31 yields both addresses or empty; ensure we take the two addresses
-        if len(addrs) < 2:
-            addrs = list(net)
-        a = addrs[0]
-        b = addrs[1]
-        # Map IPv6: embed the IPv4 address integer into low 32 bits of base
-        a_v6 = ipaddress.IPv6Address(int(IPV6_BASE) | int(a))
-        b_v6 = ipaddress.IPv6Address(int(IPV6_BASE) | int(b))
-        yield net, a, b, a_v6, b_v6
 
-def build_node_map(clab_json):
-    """
-    Build mapping of node name -> info dict containing mgmt ip (IPv4)
-    clab_json structure: top-level keys are labs, values are lists of node dicts
-    """
-    nodes = {}
-    for labname, node_list in clab_json.items():
-        for n in node_list:
-            name = n.get("name")
-            ipv4 = n.get("ipv4_address")
-            ipaddr = None
-            if ipv4:
-                ipaddr = ipv4.split("/")[0]
-            nodes[name] = {
-                "name": name,
-                "kind": n.get("kind"),
-                "ip": ipaddr,
-                "raw": n
-            }
-    return nodes
+def load_credentials(lab_dir: Path) -> dict:
+    """Read {kind: (username, password)} from the lab's generated Ansible inventory."""
+    inventory = yaml.safe_load((lab_dir / "ansible-inventory.yml").read_text())
+    credentials = {}
+    for kind, group in inventory["all"]["children"].items():
+        group_vars = group.get("vars") or {}
+        if "ansible_user" in group_vars and "ansible_password" in group_vars:
+            credentials[kind] = (group_vars["ansible_user"], str(group_vars["ansible_password"]))
+    return credentials
 
-def prepare_link_endpoint_mapping(links, nodes_map):
+
+def load_topology(lab_dir: Path, running: set) -> tuple:
     """
-    Process YAML links into a list of tuples:
-      ( (hostA, short_ifA), (hostB, short_ifB) )
-    Validate hosts exist in containerlab inspect nodes_map.
+    Read topology-data.json and return (nodes, links).
+
+    nodes: {short name: {"name": container name, "kind": kind}}, running nodes only
+    links: [((node, container interface), (node, container interface)), ...]
     """
-    pairs = []
-    for link in links:
-        eps = link.get("endpoints") if isinstance(link, dict) else None
-        if eps is None and isinstance(link, list) and len(link) == 2:
-            eps = link
-        if eps is None:
-            # YAML variant where link itself is dict with endpoints key,
-            # or link is mapping. Try to find endpoints.
-            if isinstance(link, dict) and "endpoints" in link:
-                eps = link["endpoints"]
-            else:
-                print("⚠️ Unable to parse link entry, skipping:", link)
-                continue
-        if not isinstance(eps, list) or len(eps) != 2:
-            print("⚠️ Endpoint pair not found or invalid, skipping:", link)
+    data = json.loads((lab_dir / "topology-data.json").read_text())
+    nodes = {
+        short: {"name": node["longname"], "kind": node["kind"]}
+        for short, node in data["nodes"].items()
+        if node["longname"] in running
+    }
+    links = []
+    for link in data["links"]:
+        ends = [(ep.get("node"), ep.get("interface")) for ep in link["endpoints"].values()]
+        missing = [node for node, _ in ends if node not in nodes]
+        if len(ends) != 2 or missing:
+            print(f"⚠️ Skipping link {ends}: not between two running nodes")
             continue
-        try:
-            h1, if1 = parse_endpoint(eps[0])
-            h2, if2 = parse_endpoint(eps[1])
-        except Exception as e:
-            print("⚠️ Failed to parse endpoints:", e, "entry:", link)
-            continue
-        # validate hosts exist (exact match)
-        if h1 not in nodes_map:
-            print(f"❌ Host {h1} not found in containerlab inspect output; skipping link.")
-            continue
-        if h2 not in nodes_map:
-            print(f"❌ Host {h2} not found in containerlab inspect output; skipping link.")
-            continue
-        pairs.append(((h1, if1), (h2, if2)))
-    return pairs
+        links.append(tuple(ends))
+    return nodes, links
 
-def build_device_config_batches(pairs, nodes_map):
-    """
-    For each endpoint pair assign next /31 from pool and prepare per-device config commands.
-    Returns: device_configs: { nodename: [cmd1, cmd2, ...] }
-    and allocation_map: list of dicts describing assignment for reporting
-    """
-    device_configs = defaultdict(list)
-    alloc = []
-    gen = allocate_ipv4_ipv6_pairs(len(pairs))
-    for (a_ep, b_ep), (net, a4, b4, a6, b6) in zip(pairs, gen):
-        (a_host, a_short_if) = a_ep
-        (b_host, b_short_if) = b_ep
-        a_real_if = short_if_to_real_if(a_short_if)
-        b_real_if = short_if_to_real_if(b_short_if)
 
-        # Build XRd config lines for each side
-        # For XR, we'll use interface context commands (send_configs will enter config mode)
-        # Example commands per interface:
-        # interface GigabitEthernet0/0/0/1
-        #  description To neighbor <peername> <peer_iface>
-        #  ipv4 address 10.x.x.x 255.255.255.254
-        #  ipv6 address <addr>/<prefixlen>
-        #  no shutdown
+def device_interface(kind: str, interface: str) -> str:
+    """Translate a container interface name (eth1, e1-1, ...) to the name on the device."""
+    if kind not in KINDS:
+        return interface
+    match = re.fullmatch(KINDS[kind]["port_re"], interface)
+    if not match:
+        sys.exit(f"❌ Unexpected interface name '{interface}' on a {kind} node")
+    return KINDS[kind]["port"](*match.groups())
 
-        a_cmds = [
-            f"interface {a_real_if}",
-            f" description To neighbor {b_host} {b_real_if}",
-            f" ipv4 address {a4} 255.255.255.254",
-            f" ipv6 address {a6}/{IPV6_PREFIXLEN}",
-            f" no shutdown",
-        ]
-        b_cmds = [
-            f"interface {b_real_if}",
-            f" description To neighbor {a_host} {a_real_if}",
-            f" ipv4 address {b4} 255.255.255.254",
-            f" ipv6 address {b6}/{IPV6_PREFIXLEN}",
-            f" no shutdown",
-        ]
-        # Append to batches
-        device_configs[a_host].extend(a_cmds)
-        device_configs[b_host].extend(b_cmds)
 
-        alloc.append({
-            "link_net": str(net),
-            "a": {"host": a_host, "interface": a_real_if, "ipv4": str(a4), "ipv6": str(a6) + f"/{IPV6_PREFIXLEN}"},
-            "b": {"host": b_host, "interface": b_real_if, "ipv4": str(b4), "ipv6": str(b6) + f"/{IPV6_PREFIXLEN}"},
-        })
+def allocate(nodes: dict, links: list) -> list:
+    """Assign a /31 and a /127 to each link, return [(IPv4 network, end A, end B), ...]."""
+    subnets = list(IPV4_POOL.subnets(new_prefix=IPV4_PREFIXLEN))
+    if len(links) > len(subnets):
+        sys.exit(f"❌ {len(links)} links, but {IPV4_POOL} only has room for {len(subnets)}")
 
-    return device_configs, alloc
+    allocations = []
+    for net, link in zip(subnets, links):
+        ends = []
+        for (node, interface), ipv4 in zip(link, net):
+            ends.append({
+                "node": node,
+                "iface": device_interface(nodes[node]["kind"], interface),
+                "ipv4": ipv4,
+                "ipv6": ipaddress.IPv6Address(int(IPV6_BASE) | int(ipv4)),
+            })
+        a, b = ends
+        a.update(peer=b["node"], peer_iface=b["iface"])
+        b.update(peer=a["node"], peer_iface=a["iface"])
+        allocations.append((net, a, b))
+    return allocations
 
-def push_configs_to_devices(device_configs, nodes_map):
-    """
-    Connect to each device and push configs (for XRd). Commits once per device.
-    """
-    for node, cmds in device_configs.items():
-        info = nodes_map.get(node)
-        if not info:
-            print(f"⚠️ Node {node} missing in nodes_map, skipping")
-            continue
-        if info.get("kind") != "cisco_xrd":
-            print(f"ℹ️ Skipping node {node} of kind {info.get('kind')}")
-            continue
-        host = info.get("ip") or info.get("name")
-        print(f"📡 Configuring {node} ({host}) ...")
-        try:
-            conn = Scrapli(
-                host=host,
-                auth_username=XRD_USERNAME,
-                auth_password=XRD_PASSWORD,
-                platform="cisco_iosxr",
-                auth_strict_key=False,
-                transport="paramiko",
-            )
-            conn.open()
-            # send configs as a batch (Scrapli will enter config mode)
-            conn.send_configs(cmds)
-            # commit once
-            try:
-                conn.send_config("commit")
-            except Exception:
-                # some XRd images expect "commit" inside configuration session; ensuring it's sent
-                conn.send_command("commit")
-            print(f"✅ Pushed {len(cmds)} config lines to {node}")
-        except ScrapliException as e:
-            print(f"❌ Scrapli error for {node}: {e}")
-        except Exception as e:
-            print(f"❌ Unexpected error for {node}: {e}")
-        finally:
-            try:
-                conn.close()
-            except Exception:
-                pass
+
+def switchports(conn) -> set:
+    """Return the ports of a Cisco IOS switch that are switchports (none on a router)."""
+    output = conn.send_command("show interfaces switchport").result
+    names = re.findall(r"^Name: Gi(\S+)", output, re.MULTILINE)
+    return {f"GigabitEthernet{name}" for name in names}
+
+
+def junos_delete_addresses(conn, ifaces: list) -> list:
+    """Return the commands that delete the existing unit 0 addresses of the interfaces."""
+    output = conn.send_command("show configuration interfaces | display set").result
+    found = re.findall(
+        r"^set (interfaces (\S+) unit 0 family inet6? address \S+)", output, re.MULTILINE
+    )
+    # An address with options is listed once per option
+    return [f"delete {path}" for path, iface in dict.fromkeys(found) if iface in ifaces]
+
+
+def build_commands(conn, kind: str, ends: list) -> list:
+    """Build the configuration commands for all links of one node."""
+    commands = []
+    if kind == "juniper_vjunosrouter":
+        commands += junos_delete_addresses(conn, [end["iface"] for end in ends])
+    layer2 = switchports(conn) if kind == "cisco_vios" else set()
+    for end in ends:
+        lines = [line.format(**end) for line in KINDS[kind]["interface"]]
+        if end["iface"] in layer2:
+            lines.insert(1, "no switchport")
+        commands += lines
+    return commands
+
+
+def send_configs(conn, spec: dict, commands: list):
+    """Send config commands, stop at the first rejected one and raise RuntimeError."""
+    responses = conn.send_configs(
+        commands,
+        stop_on_failed=True,
+        failed_when_contains=conn.failed_when_contains + EXTRA_ERRORS,
+    )
+    for response in responses:
+        if response.failed:
+            if "abort" in spec:
+                conn.send_config(spec["abort"])
+            raise RuntimeError(f"'{response.channel_input}' failed: {response.result.strip()}")
+
+
+def save_config(conn, spec: dict):
+    """Save the running configuration and raise RuntimeError if it is not confirmed."""
+    result = conn.send_interactive(spec["save"]).result
+    if spec["saved"] not in result:
+        raise RuntimeError(f"configured, but saving failed: {result.strip()}")
+
+
+def configure_node(host: str, kind: str, username: str, password: str, ends: list):
+    """Configure all link interfaces of one node, commit and save."""
+    spec = KINDS[kind]
+    options = {}
+    if "ssh_options" in spec:
+        options["transport_options"] = {"open_cmd": spec["ssh_options"]}
+
+    with Scrapli(
+        host=host,
+        auth_username=username,
+        auth_password=password,
+        platform=spec["platform"],
+        auth_strict_key=False,
+        timeout_ops=60,  # commits can take a while
+        **options,
+    ) as conn:
+        send_configs(conn, spec, build_commands(conn, kind, ends) + spec["commit"])
+        if "save" in spec:
+            save_config(conn, spec)
+
 
 def main():
-    # 1) containerlab inspect
-    clab_json = run_containerlab_inspect()
-    nodes_map = build_node_map(clab_json)
-
-    # 2) find YAML and parse links
-    yml_path = find_clab_yaml()
-    print("ℹ️ Found topology file:", yml_path.name)
-    links = load_links_from_yaml(yml_path)
-
-    # 3) parse link endpoint pairs and validate hosts present
-    pairs = prepare_link_endpoint_mapping(links, nodes_map)
-    if not pairs:
-        print("ℹ️ No valid link pairs found; exiting.")
+    # 1) nodes, links and credentials
+    inspected = run_containerlab_inspect()
+    lab_dir = Path(inspected[0]["absLabPath"]).parent / f"clab-{inspected[0]['lab_name']}"
+    running = {node["name"] for node in inspected if node["state"] == "running"}
+    nodes, links = load_topology(lab_dir, running)
+    if not links:
+        print("ℹ️ No links between running nodes found; exiting.")
         return
+    credentials = load_credentials(lab_dir)
 
-    # 4) build device config batches and allocation table
-    device_configs, alloc = build_device_config_batches(pairs, nodes_map)
-
-    # 5) show allocation summary
+    # 2) allocate addresses and show them
+    allocations = allocate(nodes, links)
+    ends_by_node = defaultdict(list)
     print("\n🔢 Allocations:")
-    for entry in alloc:
-        print(f" - link {entry['link_net']}:")
-        print(f"    {entry['a']['host']} {entry['a']['interface']} -> {entry['a']['ipv4']} {entry['a']['ipv6']}")
-        print(f"    {entry['b']['host']} {entry['b']['interface']} -> {entry['b']['ipv4']} {entry['b']['ipv6']}")
+    for net, a, b in allocations:
+        print(f" - link {net}:")
+        for end in (a, b):
+            print(f"    {end['node']} {end['iface']} -> "
+                  f"{end['ipv4']}/{IPV4_PREFIXLEN} {end['ipv6']}/{IPV6_PREFIXLEN}")
+            ends_by_node[end["node"]].append(end)
 
-    # 6) push configs to devices
+    targets = []
+    for node in ends_by_node:
+        if nodes[node]["kind"] in KINDS:
+            targets.append(node)
+        else:
+            print(f"⏭️ Skipping {node} ({nodes[node]['kind']}): kind not supported")
+
+    # 3) push configs to devices
     confirm = input("\nProceed to push these configs to devices? (y/N): ").strip().lower()
     if confirm != "y":
         print("Aborted by user.")
         return
 
-    push_configs_to_devices(device_configs, nodes_map)
+    def run(node: str) -> bool:
+        name, kind = nodes[node]["name"], nodes[node]["kind"]
+        try:
+            if kind not in credentials:
+                raise RuntimeError("no credentials in ansible-inventory.yml")
+            configure_node(name, kind, *credentials[kind], ends_by_node[node])
+        except Exception as e:  # one broken node must not stop the others
+            print(f"❌ {node} ({kind}): {e}")
+            return False
+        print(f"✅ {node} ({kind}): {len(ends_by_node[node])} links configured"
+              f"{', config saved' if 'save' in KINDS[kind] else ''}")
+        return True
+
+    print(f"📡 Configuring {len(targets)} nodes...")
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        results = list(pool.map(run, targets))
+    if not all(results):
+        sys.exit(1)
     print("\n✅ Done.")
+
 
 if __name__ == "__main__":
     main()
-
