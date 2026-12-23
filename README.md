@@ -11,4 +11,5 @@
 - [ospf-wiper.md](documentation/ospf-wiper.md)
 - [ospf-wizard.md](documentation/ospf-wizard.md)
 - [xnetter.md](documentation/xnetter.md)
+- [xrd-host-sysctl.md](documentation/xrd-host-sysctl.md)
 
