@@ -18,6 +18,7 @@ What it provides
 - `loopback_addresses()`: read the addresses of the loopback interface
 - `junos_delete_addresses()`: commands that remove existing addresses on Junos
 - `show()`: output of a show command, with error checks
+- `interface_lines()`: find lines in the interface sections of a CLI configuration
 - `read_nodes()`: run a script's read function on all nodes in parallel
 - `configure_nodes()`: run a script's command builder on all nodes in parallel
 
@@ -241,6 +242,18 @@ def show(conn, command: str) -> str:
     if response.failed:
         raise RuntimeError(f"'{command}' failed: {response.result.strip()}")
     return response.result
+
+
+def interface_lines(config: str, pattern: str) -> list:
+    """Return [(interface line, matching line without indentation), ...] of a CLI config."""
+    found = []
+    interface = None
+    for line in config.splitlines():
+        if not line.startswith(" "):
+            interface = line.strip() if line.startswith("interface ") else None
+        elif interface and re.match(pattern, line):
+            found.append((interface, line.strip()))
+    return found
 
 
 def send_config(conn, commands: list) -> list:

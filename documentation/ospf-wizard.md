@@ -78,7 +78,8 @@ others (external route) with the route policy OSPF-LOOPBACK0.
 PLATFORM SPECIFICS
 ------------------
 - Juniper: the lowest process is `protocols ospf`, any other is a routing instance
-  `OSPF-<process>` of the type no-forwarding, which shares the default routing table
+  `OSPF-<process>` of the type no-forwarding. Rib-groups copy its routes to the default
+  routing table, and the loopback to the instance
 - Nokia SR Linux: OSPF instance `<process>` in network-instance `default`. Only one
   process is possible there. A node that needs more, e.g. `a1` in the table above, is
   reported and not configured
