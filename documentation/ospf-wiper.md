@@ -1,41 +1,67 @@
 ospf-wiper.py
 =============
 
-Remove OSPF processes from Cisco XRd routers in a Containerlab lab.
+Remove all OSPF configuration from the routers of a Containerlab lab, e.g. before
+running ospf-wizard.py with other node names or in another mode.
+
+Supported kinds
+---------------
+cisco_xrd, cisco_c8000v, cisco_csr1000v, cisco_vios, huawei_vrp,
+juniper_vjunosrouter, nokia_srlinux
+
+Nodes of any other kind are skipped.
 
 What it does
 ------------
 1. Runs `containerlab inspect -f json` in the current directory and discovers lab nodes.
-2. Filters nodes for Cisco XRd devices (kind == "cisco_xrd").
-3. SSHs to each XRd device with Scrapli (username "clab", password "clab@123").
-4. Runs a safe inspection sequence:
-     - `terminal exec prompt no-timestamp`
-     - `show running-config router ospf | include router ospf`
-   to discover configured OSPF process IDs.
-5. Presents a per-router summary of discovered OSPF processes to the user.
-6. Asks once whether to remove the detected OSPF processes from all routers.
-   If the user confirms, removes them using:
-     - `no router ospf <id>` (for each detected id)
-     - `commit`
-   then closes the connection.
+2. Reads the credentials from `clab-<lab>/ansible-inventory.yml`.
+3. Reads the configuration of all supported nodes and looks for OSPF.
+4. Presents a per-router summary of the discovered OSPF processes.
+5. Asks once whether to remove OSPF from all routers. With any answer but `y` the
+   script stops and changes nothing.
+6. Removes OSPF on all routers in parallel, commits and/or saves the configuration.
+
+What is removed
+---------------
+**All** OSPFv2 processes, not only those of ospf-wizard.py:
+
+| Platform          | Removed                                                            |
+|-------------------|--------------------------------------------------------------------|
+| Cisco IOS-XR      | `router ospf <id>`                                                 |
+| Cisco IOS/IOS-XE  | `router ospf <id>`, all `ip ospf ...` lines of the interfaces      |
+| Huawei VRP        | `ospf <id>`, all `ospf ...` lines of the interfaces                |
+| Juniper           | `protocols ospf`, also in routing instances                        |
+| Nokia SR Linux    | `protocols ospf` in all network-instances                          |
+
+In addition the helpers that ospf-wizard.py creates for the loopback: the route
+policy `OSPF-LOOPBACK0` and on Juniper the routing instances `OSPF-<id>`.
+
+What is kept
+------------
+- Addresses, loopbacks and descriptions
+- OSPFv3 (IPv6)
+- `routing-options router-id` on Juniper, as other protocols use it as well
+
+The save (Cisco IOS/IOS-XE, Huawei VRP, Nokia SR Linux) covers the whole running
+configuration, so unsaved changes made by hand are saved as well. Cisco XRd and
+Junos persist the configuration with the commit.
+
+A node that fails is reported and does not stop the others. The exit code is 1 if
+any node failed.
 
 Usage
 -----
 Run this from inside the Containerlab lab directory that contains the .clab.yml file:
 
-    python3 ospf-wiper.py
-
-Prompts:
-- The script will show detected OSPF processes per router and then ask once:
-    "Remove detected OSPF processes from all routers? (y/N): "
-  Answer `y` to perform the removals, anything else to abort.
+    ./ospf-wiper.py
 
 Requirements
 ------------
 - Python 3.8+
-- scrapli (`pip install scrapli`)
-- containerlab available on PATH
-- SSH reachability from the host running this script to the containerlab node names/addresses
+- Scrapli (`pip install scrapli scrapli-community`)
+- PyYAML (`pip install pyyaml`)
+- Containerlab installed and working
+- `clab_common.py` in the same directory
 
 Author
 ------

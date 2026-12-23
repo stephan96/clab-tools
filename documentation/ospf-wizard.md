@@ -87,7 +87,7 @@ EXISTING OSPF CONFIGURATION
 ---------------------------
 The script only adds configuration. Running it again without changes is fine. If the
 categories, the links or the mode have changed, remove the old OSPF configuration
-first. Otherwise leftovers stay active.
+first with ospf-wiper.py. Otherwise leftovers stay active.
 
 USAGE
 -----
