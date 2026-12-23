@@ -89,7 +89,7 @@ EXISTING OSPF CONFIGURATION
 ---------------------------
 The script only adds configuration. Running it again without changes is fine. If the
 categories, the links or the mode have changed, remove the old OSPF configuration
-first. Otherwise leftovers stay active.
+first with ospf-wiper.py. Otherwise leftovers stay active.
 
 USAGE
 -----
@@ -117,18 +117,17 @@ Stephan
 
 import ipaddress
 import sys
-from concurrent.futures import ThreadPoolExecutor
 
 from clab_common import (
     PLATFORMS,
     categorize_router,
     configure_nodes,
-    connect,
     device_interface,
     lab_directory,
     load_credentials,
     load_topology,
     loopback_addresses,
+    read_nodes,
     run_containerlab_inspect,
 )
 
@@ -314,23 +313,12 @@ def plan_ospf(topology: dict, links: list, fallback: bool) -> dict:
     return routers
 
 
-def read_router_ids(routers: dict, credentials: dict) -> dict:
-    """Read the loopback IPv4 address of all routers, return {short name: address or None}."""
-    def read(name: str):
-        node = routers[name]
-        try:
-            with connect(node["name"], node["kind"], credentials) as conn:
-                addresses = loopback_addresses(conn, node["kind"])
-            for address in addresses:
-                if "." in address:
-                    return str(ipaddress.IPv4Address(address))
-            raise RuntimeError("no loopback IPv4 address, run loop-the-loop.py first")
-        except Exception as e:  # one broken node must not stop the others
-            print(f"❌ {node['name']} ({node['kind']}): {e}")
-            return None
-
-    with ThreadPoolExecutor(max_workers=10) as pool:
-        return dict(zip(routers, pool.map(read, routers)))
+def read_router_id(conn, router: dict) -> str:
+    """Return the loopback IPv4 address of one router."""
+    for address in loopback_addresses(conn, router["kind"]):
+        if "." in address:
+            return str(ipaddress.IPv4Address(address))
+    raise RuntimeError("no loopback IPv4 address, run loop-the-loop.py first")
 
 
 def print_plan(routers: dict):
@@ -421,7 +409,7 @@ def main():
 
     print(f"\n🔍 Reading the loopbacks of {len(routers)} routers...")
     credentials = load_credentials(lab_dir)
-    router_ids = read_router_ids(routers, credentials)
+    router_ids = read_nodes(routers, credentials, read_router_id)
     for name, rid in router_ids.items():
         if rid:
             routers[name]["rid"] = rid

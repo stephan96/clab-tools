@@ -17,6 +17,8 @@ What it provides
 - `apply_config()`: send commands, commit and save, with error checks
 - `loopback_addresses()`: read the addresses of the loopback interface
 - `junos_delete_addresses()`: commands that remove existing addresses on Junos
+- `show()`: output of a show command, with error checks
+- `read_nodes()`: run a script's read function on all nodes in parallel
 - `configure_nodes()`: run a script's command builder on all nodes in parallel
 
 Adding a kind
@@ -32,6 +34,7 @@ Requirements
 - Containerlab installed and working
 """
 
+import itertools
 import json
 import re
 import subprocess
@@ -230,19 +233,51 @@ def connect(host: str, kind: str, credentials: dict) -> Scrapli:
     )
 
 
+def show(conn, command: str) -> str:
+    """Return the output of a show command, raise RuntimeError if it is rejected."""
+    response = conn.send_command(
+        command, failed_when_contains=conn.failed_when_contains + EXTRA_ERRORS
+    )
+    if response.failed:
+        raise RuntimeError(f"'{command}' failed: {response.result.strip()}")
+    return response.result
+
+
+def send_config(conn, commands: list) -> list:
+    """
+    Send config commands, stop at the first rejected one and return the responses.
+
+    A command that asks for confirmation is a tuple (command, expected prompt, answer).
+    """
+    failed_when = conn.failed_when_contains + EXTRA_ERRORS
+    responses = []
+    for interactive, group in itertools.groupby(commands, lambda cmd: isinstance(cmd, tuple)):
+        if interactive:
+            for command, prompt, answer in group:
+                responses.append(conn.send_interactive(
+                    [(command, prompt), (answer, "")],
+                    privilege_level="configuration",
+                    failed_when_contains=failed_when,
+                ))
+                if responses[-1].failed:
+                    return responses
+        else:
+            responses += conn.send_configs(
+                list(group), stop_on_failed=True, failed_when_contains=failed_when
+            )
+            if responses[-1].failed:
+                return responses
+    return responses
+
+
 def apply_config(conn, kind: str, commands: list):
     """
-    Send config commands, commit and save.
+    Send config commands, commit and save. See send_config() for the commands.
 
     Stops at the first rejected command, before the commit, and raises RuntimeError.
     """
     spec = PLATFORMS[kind]
-    responses = conn.send_configs(
-        commands + spec["commit"],
-        stop_on_failed=True,
-        failed_when_contains=conn.failed_when_contains + EXTRA_ERRORS,
-    )
-    for response in responses:
+    for response in send_config(conn, commands + spec["commit"]):
         if response.failed:
             if "abort" in spec:
                 conn.send_config(spec["abort"])
@@ -257,12 +292,7 @@ def apply_config(conn, kind: str, commands: list):
 def loopback_addresses(conn, kind: str) -> list:
     """Return the addresses that are configured on the loopback, without prefix length."""
     spec = PLATFORMS[kind]
-    response = conn.send_command(
-        spec["show"], failed_when_contains=conn.failed_when_contains + EXTRA_ERRORS
-    )
-    if response.failed:
-        raise RuntimeError(f"'{spec['show']}' failed: {response.result.strip()}")
-    config = response.result
+    config = show(conn, spec["show"])
     if "section_re" in spec:
         section = re.search(spec["section_re"], config, re.MULTILINE)
         config = section.group(1) if section else ""
@@ -278,6 +308,27 @@ def junos_delete_addresses(conn, ifaces: list) -> list:
     )
     # An address with options is listed once per option
     return [f"delete {path}" for path, iface in dict.fromkeys(found) if iface in ifaces]
+
+
+def read_nodes(nodes: dict, credentials: dict, read) -> dict:
+    """
+    Read something from all nodes in parallel.
+
+    nodes: {key: {"name": container name, "kind": kind, ...}, ...}
+    read: function (conn, node) that returns the result
+
+    Returns {key: result}. A node that fails is reported and has the result None.
+    """
+    def run(node: dict):
+        try:
+            with connect(node["name"], node["kind"], credentials) as conn:
+                return read(conn, node)
+        except Exception as e:  # one broken node must not stop the others
+            print(f"❌ {node['name']} ({node['kind']}): {e}")
+            return None
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        return dict(zip(nodes, pool.map(run, nodes.values())))
 
 
 def configure_nodes(nodes: list, credentials: dict, build):

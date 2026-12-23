@@ -126,17 +126,16 @@ Stephan
 
 import sys
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 
 from clab_common import (
     categorize_router,
     configure_nodes,
-    connect,
     junos_delete_addresses,
     lab_directory,
     load_credentials,
     load_short_names,
     loopback_addresses,
+    read_nodes,
     run_containerlab_inspect,
 )
 
@@ -215,26 +214,6 @@ def assign_octets(names: list) -> dict:
     return octets
 
 
-def check_nodes(nodes: dict, credentials: dict) -> tuple:
-    """
-    Look for existing loopback addresses on all nodes in parallel.
-
-    Returns ({short name: [addresses]} for nodes that have some, [unreadable nodes]).
-    """
-    def check(name: str):
-        try:
-            with connect(nodes[name]["name"], nodes[name]["kind"], credentials) as conn:
-                return loopback_addresses(conn, nodes[name]["kind"])
-        except Exception as e:  # one broken node must not stop the others
-            print(f"❌ {nodes[name]['name']} ({nodes[name]['kind']}): {e}")
-            return None
-
-    with ThreadPoolExecutor(max_workers=10) as pool:
-        results = dict(zip(nodes, pool.map(check, nodes)))
-    existing = {name: addresses for name, addresses in results.items() if addresses}
-    return existing, [name for name, addresses in results.items() if addresses is None]
-
-
 def confirm_override(nodes: dict, existing: dict) -> bool:
     """Show the existing loopback addresses and ask whether to override them."""
     print(f"\n⚠️ {len(existing)} nodes already have a loopback configured:")
@@ -277,7 +256,9 @@ def main():
 
     credentials = load_credentials(lab_dir)
     print(f"\n🔍 Checking {len(nodes)} nodes for existing loopbacks...")
-    existing, unreadable = check_nodes(nodes, credentials)
+    found = read_nodes(nodes, credentials, lambda conn, node: loopback_addresses(conn, node["kind"]))
+    existing = {name: addresses for name, addresses in found.items() if addresses}
+    unreadable = [name for name, addresses in found.items() if addresses is None]
     for name in unreadable:
         print(f"⏭️ {name} is not configured, as it could not be checked")
         del nodes[name]
