@@ -1,6 +1,7 @@
 # Documentation Directory
 
 - [bgp-wizard.md](documentation/bgp-wizard.md)
+- [clab_common.md](documentation/clab_common.md)
 - [clab_destroy.md](documentation/clab_destroy.md)
 - [fortilic.md](documentation/fortilic.md)
 - [get_clab_config.md](documentation/get_clab_config.md)
@@ -13,3 +14,7 @@
 - [xnetter.md](documentation/xnetter.md)
 - [xrd-host-sysctl.md](documentation/xrd-host-sysctl.md)
 
+
+# License
+
+[MIT](LICENSE)
