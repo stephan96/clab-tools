@@ -75,6 +75,7 @@ import sys
 
 from clab_common import (
     configure_nodes,
+    interface_lines,
     lab_directory,
     load_credentials,
     read_nodes,
@@ -86,18 +87,6 @@ from clab_common import (
 def unique(items: list) -> list:
     """Return the items without duplicates, in the same order."""
     return list(dict.fromkeys(items))
-
-
-def interface_lines(config: str, pattern: str) -> list:
-    """Return [(interface line, matching line without indentation), ...] of a CLI config."""
-    found = []
-    interface = None
-    for line in config.splitlines():
-        if not line.startswith(" "):
-            interface = line.strip() if line.startswith("interface ") else None
-        elif interface and re.match(pattern, line):
-            found.append((interface, line.strip()))
-    return found
 
 
 # Each function gets the configuration of a node and returns

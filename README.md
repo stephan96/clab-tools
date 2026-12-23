@@ -7,6 +7,7 @@
 - [get_clab_config.md](documentation/get_clab_config.md)
 - [get_forti_config.md](documentation/get_forti_config.md)
 - [get_forti_config_tftp.md](documentation/get_forti_config_tftp.md)
+- [lllegacy-labler.md](documentation/lllegacy-labler.md)
 - [loop-the-loop.md](documentation/loop-the-loop.md)
 - [noshutter.md](documentation/noshutter.md)
 - [ospf-wiper.md](documentation/ospf-wiper.md)

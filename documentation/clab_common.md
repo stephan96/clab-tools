@@ -17,6 +17,7 @@ What it provides
 - `loopback_addresses()`: read the addresses of the loopback interface
 - `junos_delete_addresses()`: commands that remove existing addresses on Junos
 - `show()`: output of a show command, with error checks
+- `interface_lines()`: find lines in the interface sections of a CLI configuration
 - `read_nodes()`: run a script's read function on all nodes in parallel
 - `configure_nodes()`: run a script's command builder on all nodes in parallel
 
