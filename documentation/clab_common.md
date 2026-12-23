@@ -8,10 +8,11 @@ What it provides
 ----------------
 - `PLATFORMS`: per Containerlab kind the scrapli platform, SSH options and how
   to commit, abort and save
-- `run_containerlab_inspect()`, `lab_directory()`, `load_credentials()`: read the
-  lab in the current directory
+- `run_containerlab_inspect()`, `lab_directory()`, `load_credentials()`,
+  `load_short_names()`: read the lab in the current directory
 - `connect()`: SSH connection to a node
 - `apply_config()`: send commands, commit and save, with error checks
+- `junos_delete_addresses()`: commands that remove existing addresses on Junos
 - `configure_nodes()`: run a script's command builder on all nodes in parallel
 
 Adding a kind
