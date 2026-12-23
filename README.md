@@ -1,19 +1,22 @@
 # Documentation Directory
 
-- [bgp-wizard.md](documentation/bgp-wizard.md)
-- [clab_common.md](documentation/clab_common.md)
-- [clab_destroy.md](documentation/clab_destroy.md)
-- [fortilic.md](documentation/fortilic.md)
-- [get_clab_config.md](documentation/get_clab_config.md)
-- [get_forti_config.md](documentation/get_forti_config.md)
-- [get_forti_config_tftp.md](documentation/get_forti_config_tftp.md)
-- [lllegacy-labler.md](documentation/lllegacy-labler.md)
-- [loop-the-loop.md](documentation/loop-the-loop.md)
-- [noshutter.md](documentation/noshutter.md)
-- [ospf-wiper.md](documentation/ospf-wiper.md)
-- [ospf-wizard.md](documentation/ospf-wizard.md)
-- [xnetter.md](documentation/xnetter.md)
-- [xrd-host-sysctl.md](documentation/xrd-host-sysctl.md)
+| Documentation | Description | Supported platforms |
+|---|---|---|
+| [bgp-wiper.md](documentation/bgp-wiper.md) | Remove all BGP configuration | Cisco XRd; Huawei VRP |
+| [bgp-wizard.md](documentation/bgp-wizard.md) | Configure iBGP with route reflectors (BGP-LU, VPNv4, VPNv6), as a hierarchy or a flat network | Cisco XRd; Huawei VRP |
+| [clab_common.md](documentation/clab_common.md) | Shared Python module of the scripts, not a script itself | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
+| [clab_destroy.md](documentation/clab_destroy.md) | Back up the configurations with get_clab_config.py, then destroy the lab | Cisco XRd; Huawei VRP |
+| [fortilic.md](documentation/fortilic.md) | Install and check FortiGate-VM licenses | Fortinet FortiGate |
+| [get_clab_config.md](documentation/get_clab_config.md) | Save the running configurations and add them as startup-config to the topology file | Cisco XRd; Huawei VRP |
+| [get_forti_config.md](documentation/get_forti_config.md) | Save the running configurations via SSH. Better use get_forti_config_tftp.py | Fortinet FortiGate |
+| [get_forti_config_tftp.md](documentation/get_forti_config_tftp.md) | Save the running configurations via a local TFTP server | Fortinet FortiGate |
+| [lllegacy-labler.md](documentation/lllegacy-labler.md) | Configure MPLS with LDP on all links that run OSPF | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router |
+| [loop-the-loop.md](documentation/loop-the-loop.md) | Configure IPv4 and IPv6 loopback addresses | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
+| [noshutter.md](documentation/noshutter.md) | Enable all interfaces and LLDP, except LLDP on the management port | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
+| [ospf-wiper.md](documentation/ospf-wiper.md) | Remove all OSPF configuration | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
+| [ospf-wizard.md](documentation/ospf-wizard.md) | Configure OSPF by router names, or one process on all links | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
+| [xnetter.md](documentation/xnetter.md) | Configure IPv4 and IPv6 addresses and descriptions on all links | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
+| [xrd-host-sysctl.md](documentation/xrd-host-sysctl.md) | Kernel settings of the container host for labs with many XRd nodes | Linux host with Cisco XRd |
 
 
 # License

@@ -86,8 +86,8 @@ and asks whether to proceed or stop.
 
 The script only adds configuration. Running it again without changes is fine. If the
 roles, the mode or the route reflector have changed, stop and remove the old BGP
-configuration first. Otherwise leftovers stay active. A router that has BGP with another
-AS than the one entered is reported and not configured.
+configuration first with bgp-wiper.py. Otherwise leftovers stay active. A router that has
+BGP with another AS than the one entered is reported and not configured.
 
 A node that fails is reported and does not stop the others. A node that cannot be
 read is not configured and not used as a peer. The exit code is 1 if any node failed.
@@ -499,7 +499,8 @@ def main():
         for name, asn in existing.items():
             print(f"   {name}: AS {asn}")
         print("The script only adds configuration. If the route reflector, the mode or the "
-              "roles have\nchanged, stop and remove the old BGP configuration first.")
+              "roles have\nchanged, stop and remove the old BGP configuration first with "
+              "bgp-wiper.py.")
         if not confirmed("Proceed anyway?"):
             print("Stopped by user, nothing was changed.")
             return
@@ -527,7 +528,7 @@ def main():
         router["asn"] = asn
         if router["existing"] not in (None, asn):
             print(f"❌ {name} ({router['kind']}): BGP is already configured with "
-                  f"AS {router['existing']}, remove it first")
+                  f"AS {router['existing']}, remove it first with bgp-wiper.py")
             failed.append(name)
             del routers[name]
 

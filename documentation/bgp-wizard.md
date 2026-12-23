@@ -84,8 +84,8 @@ and asks whether to proceed or stop.
 
 The script only adds configuration. Running it again without changes is fine. If the
 roles, the mode or the route reflector have changed, stop and remove the old BGP
-configuration first. Otherwise leftovers stay active. A router that has BGP with another
-AS than the one entered is reported and not configured.
+configuration first with bgp-wiper.py. Otherwise leftovers stay active. A router that has
+BGP with another AS than the one entered is reported and not configured.
 
 A node that fails is reported and does not stop the others. A node that cannot be
 read is not configured and not used as a peer. The exit code is 1 if any node failed.
