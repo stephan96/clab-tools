@@ -9,10 +9,11 @@ What it provides
 ----------------
 - `PLATFORMS`: per Containerlab kind the scrapli platform, SSH options and how
   to commit, abort and save
-- `run_containerlab_inspect()`, `lab_directory()`, `load_credentials()`: read the
-  lab in the current directory
+- `run_containerlab_inspect()`, `lab_directory()`, `load_credentials()`,
+  `load_short_names()`: read the lab in the current directory
 - `connect()`: SSH connection to a node
 - `apply_config()`: send commands, commit and save, with error checks
+- `junos_delete_addresses()`: commands that remove existing addresses on Junos
 - `configure_nodes()`: run a script's command builder on all nodes in parallel
 
 Adding a kind
@@ -29,6 +30,7 @@ Requirements
 """
 
 import json
+import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -112,6 +114,12 @@ def load_credentials(lab_dir: Path) -> dict:
     return credentials
 
 
+def load_short_names(lab_dir: Path) -> dict:
+    """Read {container name: node name in the *.clab.yml} from topology-data.json."""
+    data = json.loads((lab_dir / "topology-data.json").read_text())
+    return {node["longname"]: short for short, node in data["nodes"].items()}
+
+
 def connect(host: str, kind: str, credentials: dict) -> Scrapli:
     """Return a scrapli connection to a node, to be used in a `with` statement."""
     if kind not in credentials:
@@ -154,6 +162,16 @@ def apply_config(conn, kind: str, commands: list):
         result = conn.send_interactive(spec["save"]).result
         if spec["saved"] not in result:
             raise RuntimeError(f"configured, but saving failed: {result.strip()}")
+
+
+def junos_delete_addresses(conn, ifaces: list) -> list:
+    """Return the commands that delete the existing unit 0 addresses of the interfaces."""
+    output = conn.send_command("show configuration interfaces | display set").result
+    found = re.findall(
+        r"^set (interfaces (\S+) unit 0 family inet6? address \S+)", output, re.MULTILINE
+    )
+    # An address with options is listed once per option
+    return [f"delete {path}" for path, iface in dict.fromkeys(found) if iface in ifaces]
 
 
 def configure_nodes(nodes: list, credentials: dict, build):

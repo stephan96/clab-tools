@@ -71,7 +71,13 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from clab_common import configure_nodes, lab_directory, load_credentials, run_containerlab_inspect
+from clab_common import (
+    configure_nodes,
+    junos_delete_addresses,
+    lab_directory,
+    load_credentials,
+    run_containerlab_inspect,
+)
 
 # ---------- CONFIG ----------
 IPV4_POOL = ipaddress.ip_network("10.10.10.0/24")
@@ -218,16 +224,6 @@ def switchports(conn) -> set:
     output = conn.send_command("show interfaces switchport").result
     names = re.findall(r"^Name: Gi(\S+)", output, re.MULTILINE)
     return {f"GigabitEthernet{name}" for name in names}
-
-
-def junos_delete_addresses(conn, ifaces: list) -> list:
-    """Return the commands that delete the existing unit 0 addresses of the interfaces."""
-    output = conn.send_command("show configuration interfaces | display set").result
-    found = re.findall(
-        r"^set (interfaces (\S+) unit 0 family inet6? address \S+)", output, re.MULTILINE
-    )
-    # An address with options is listed once per option
-    return [f"delete {path}" for path, iface in dict.fromkeys(found) if iface in ifaces]
 
 
 def build_commands(conn, node: dict) -> tuple:
