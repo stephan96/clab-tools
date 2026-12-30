@@ -18,14 +18,15 @@ Supported kinds
 | juniper_vjunosrouter | ge-*, xe-*, et-*                | fxp0                  |
 | nokia_srlinux        | ethernet-*                      | mgmt0                 |
 
-Nodes of any other kind are skipped.
+The script asks which nodes to include. If a selected node is of any other kind, it asks
+whether to ignore it or to stop. See clab_common.md, "Node selection".
 
 Steps
 -----
 1. Run `containerlab inspect -f json`
-2. Parse node names and kinds
+2. Ask which nodes to include
 3. Read the credentials from `clab-<lab>/ansible-inventory.yml`
-4. For each supported node (in parallel):
+4. For each included node (in parallel):
    - Log in via SSH (scrapli)
    - List the interfaces and pick the data interfaces
    - Enable each one and set its description to `<interface> - tbc`
@@ -60,7 +61,7 @@ From inside your Containerlab lab directory:
 
 import re
 
-from clab_common import configure_nodes, lab_directory, load_credentials, run_containerlab_inspect
+from clab_common import configure_nodes, select_lab
 
 # How to configure each platform. `{iface}` is the data interface and `{mgmt}`
 # the management port. `lldp` turns LLDP off on the management port before
@@ -132,19 +133,8 @@ def build_commands(conn, node: dict) -> tuple:
 
 
 def main():
-    nodes = run_containerlab_inspect()
-    supported = []
-    for node in nodes:
-        if node["kind"] in KINDS:
-            supported.append(node)
-        else:
-            print(f"⏭️ Skipping {node['name']} ({node['kind']}): kind not supported")
-    if not supported:
-        print("⚠️ No supported nodes found")
-        return
-
-    credentials = load_credentials(lab_directory(supported[0]))
-    configure_nodes(supported, credentials, build_commands)
+    lab = select_lab(KINDS)
+    configure_nodes(list(lab.nodes.values()), lab.credentials, build_commands)
 
 
 if __name__ == "__main__":

@@ -20,12 +20,15 @@ Supported kinds
 ---------------
 cisco_xrd, huawei_vrp
 
-Nodes of any other kind are skipped.
+The script asks which nodes to include. If a selected node is of any other kind, it asks
+whether to ignore it or to stop. See clab_common.md, "Node selection".
+
+Only the included nodes are read and offered in the questions below.
 
 Adding a VPN
 ------------
 1. Address families: IPv4 (VPNv4), IPv6 (VPNv6) or both
-2. VPN ID, 1-255. The default is the lowest one that is free on all routers. Everything
+2. VPN ID, 1-255. The default is the lowest one that is free on all included routers. Everything
    else is derived from it, see below.
 3. VPN name, `VPN<ID>` by default
 4. Routers, by number or name and separated by commas. All by default.
@@ -105,13 +108,11 @@ import re
 import sys
 
 from clab_common import (
+    ask_selection,
     configure_nodes,
-    lab_directory,
-    load_credentials,
-    load_topology,
     loopback_addresses,
     read_nodes,
-    run_containerlab_inspect,
+    select_lab,
     show,
 )
 
@@ -285,27 +286,6 @@ def confirmed(question: str) -> bool:
         return True
     print("Aborted by user, nothing was changed.")
     return False
-
-
-def ask_selection(question: str, names: list, default: list = None) -> list:
-    """Ask for some of the names, by number or name. Without a default an answer is needed."""
-    while True:
-        answer = input(f"{question} (numbers or names, e.g. 1,3)"
-                       f"{' [default all]' if default else ''}: ").strip()
-        if not answer and default:
-            return default
-        selected = set()
-        wrong = []
-        for item in filter(None, re.split(r"[,\s]+", answer)):
-            if item in names:
-                selected.add(item)
-            elif re.fullmatch(r"[0-9]+", item) and 1 <= int(item) <= len(names):
-                selected.add(names[int(item) - 1])
-            else:
-                wrong.append(item)
-        if selected and not wrong:
-            return [name for name in names if name in selected]
-        print(f"⚠️ Not in the list: {', '.join(wrong)}" if wrong else "⚠️ Please select something")
 
 
 def ask_routers(routers: dict, question: str) -> dict:
@@ -507,22 +487,10 @@ def main():
     print("This tool adds L3VPNs to your Containerlab routers, or removes them.\n")
 
     # --- Read the lab ---
-    inspected = run_containerlab_inspect()
-    lab_dir = lab_directory(inspected[0])
-    running = {node["name"] for node in inspected if node["state"] == "running"}
-    topology, _ = load_topology(lab_dir, running)
-    routers = {}
-    for name, node in topology.items():
-        if node["kind"] in KINDS:
-            routers[name] = node
-        else:
-            print(f"⏭️ Skipping {name} ({node['kind']}): kind not supported")
-    if not routers:
-        print("⚠️ No supported nodes found")
-        return
+    lab = select_lab(KINDS)
+    routers, credentials = lab.nodes, lab.credentials
 
     print(f"🔍 Reading BGP, loopbacks and VPNs of {len(routers)} routers...")
-    credentials = load_credentials(lab_dir)
     results = read_nodes(routers, credentials, read_router)
     routers = {name: {**routers[name], **result} for name, result in results.items() if result}
     failed = len(routers) < len(results)

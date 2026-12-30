@@ -10,17 +10,19 @@ Supported kinds
 ---------------
 cisco_xrd, huawei_vrp
 
-Nodes of any other kind are skipped.
+The script asks which nodes to include. If a selected node is of any other kind, it asks
+whether to ignore it or to stop. See clab_common.md, "Node selection".
 
 What it does
 ------------
 1. Runs `containerlab inspect -f json` in the current directory and discovers lab nodes.
-2. Reads the credentials from `clab-<lab>/ansible-inventory.yml`.
-3. Reads the configuration of all supported nodes and looks for BGP.
-4. Presents a per-router summary of the discovered BGP processes.
-5. Asks once whether to remove BGP from all routers. With any answer but `y` the
+2. Asks which nodes to include.
+3. Reads the credentials from `clab-<lab>/ansible-inventory.yml`.
+4. Reads the configuration of these nodes and looks for BGP.
+5. Presents a per-router summary of the discovered BGP processes.
+6. Asks once whether to remove BGP from these routers. With any answer but `y` the
    script stops and changes nothing.
-6. Removes BGP on all routers in parallel, commits and/or saves the configuration.
+7. Removes BGP on these routers in parallel, commits and/or saves the configuration.
 
 What is removed
 ---------------
@@ -71,10 +73,8 @@ import sys
 
 from clab_common import (
     configure_nodes,
-    lab_directory,
-    load_credentials,
     read_nodes,
-    run_containerlab_inspect,
+    select_lab,
     show,
 )
 
@@ -139,20 +139,11 @@ def build_commands(conn, node: dict) -> tuple:
 
 
 def main():
-    inspected = run_containerlab_inspect()
-    nodes = {}
-    for node in inspected:
-        if node["kind"] in KINDS:
-            nodes[node["name"]] = node
-        else:
-            print(f"⏭️ Skipping {node['name']} ({node['kind']}): kind not supported")
-    if not nodes:
-        print("⚠️ No supported nodes found")
-        return
+    lab = select_lab(KINDS)
+    nodes, credentials = lab.nodes, lab.credentials
 
     # Look for BGP on each router
     print(f"🔎 Looking for BGP on {len(nodes)} routers...")
-    credentials = load_credentials(lab_directory(inspected[0]))
     results = read_nodes(nodes, credentials, find_bgp)
     failed = [name for name, result in results.items() if result is None]
 

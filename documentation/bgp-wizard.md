@@ -17,7 +17,11 @@ Supported kinds
 ---------------
 cisco_xrd, huawei_vrp
 
-The lab must consist of these kinds only. The script stops if it finds any other node.
+The script asks which nodes to include. If a selected node is of any other kind, it asks
+whether to ignore it or to stop. See clab_common.md, "Node selection".
+
+All sessions are between included nodes. For a lab with several AS run the script once per
+AS, each time with the nodes and the number of this AS.
 
 Router roles
 ------------
@@ -46,7 +50,7 @@ a) Route reflector hierarchy: every router peers with all route reflectors of it
    see the table above. The `crr*` have a full mesh. Which routers are directly
    connected does not matter. Routers without a peer, e.g. `ce*`, are skipped. If no
    router has a peer, the flat network is offered.
-b) Flat network: one route reflector, all other routers are its clients, whatever their
+b) Flat network: one route reflector, all other included routers are its clients, whatever their
    names are. The script shows the routers with their links and asks which one shall be
    the route reflector. There are no sessions between the clients. If there are `ce*`
    routers, the script asks whether to include them.
@@ -79,7 +83,7 @@ Change these constants in the script if needed:
 
 Existing BGP configuration
 --------------------------
-At the start the script checks whether any router already has BGP. If so, it lists them
+At the start the script checks whether any included router already has BGP. If so, it lists them
 and asks whether to proceed or stop.
 
 The script only adds configuration. Running it again without changes is fine. If the

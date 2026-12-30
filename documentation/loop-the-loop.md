@@ -21,7 +21,11 @@ Supported kinds
 | juniper_vjunosrouter | lo0, unit 0                                          |
 | nokia_srlinux        | system0, subinterface 0, network-instance `default`  |
 
-Nodes of any other kind are skipped and get no address.
+The script asks which nodes to include. If a selected node is of any other kind, it asks
+whether to ignore it or to stop. See clab_common.md, "Node selection".
+
+The addresses are always assigned for all supported nodes of the lab, so they do not depend
+on the selection and the script can be run separately for each part of the lab.
 
 Addressing Scheme
 -----------------
@@ -95,19 +99,20 @@ From inside your Containerlab lab directory:
 The script will:
 1. Run `containerlab inspect -f json`
 2. Read the node names and the credentials from the `clab-<lab>` directory
-3. Assign the loopback addresses and show them
-4. Check all nodes for addresses that are already configured on the loopback
+3. Ask which nodes to include
+4. Assign the loopback addresses and show those of the included nodes
+5. Check these nodes for addresses that are already configured on the loopback
    interface. If there are any, show them and ask before replacing them. With any
    answer but `y` the script stops and changes nothing, on no node
-5. Configure all nodes in parallel
-6. Commit and/or save the configuration
+6. Configure these nodes in parallel
+7. Commit and/or save the configuration
 
 The save (Cisco IOS/IOS-XE, Huawei VRP, Nokia SR Linux) covers the whole running
 configuration, so unsaved changes made by hand are saved as well. Cisco XRd and
 Junos persist the configuration with the commit.
 
 A node that fails is reported and does not stop the others. A node that cannot be
-checked in step 4 is not configured. The exit code is 1 if any node failed.
+checked in step 5 is not configured. The exit code is 1 if any node failed.
 
 Requirements
 ------------

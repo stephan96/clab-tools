@@ -9,8 +9,11 @@ What it provides
 ----------------
 - `PLATFORMS`: per Containerlab kind the scrapli platform, SSH options, interface
   names and how to commit, abort and save
+- `select_lab()`: the start of every script. Reads the lab in the current directory, asks
+  which nodes to include and what to do with unsupported ones, see "Node selection"
 - `run_containerlab_inspect()`, `lab_directory()`, `load_credentials()`,
-  `load_short_names()`, `load_topology()`: read the lab in the current directory
+  `load_topology()`: the parts of the lab, used by `select_lab()`
+- `ask_selection()`: ask for some items of a list, by number, range or name
 - `device_interface()`: translate `eth1` to the interface name on the device
 - `categorize_router()`: router category (crr, ce, c, d, a, s, other) by name
 - `connect()`: SSH connection to a node
@@ -21,6 +24,21 @@ What it provides
 - `interface_lines()`: find lines in the interface sections of a CLI configuration
 - `read_nodes()`: run a script's read function on all nodes in parallel
 - `configure_nodes()`: run a script's command builder on all nodes in parallel
+
+Node selection
+--------------
+Every script shows the running nodes and asks which ones to include. This allows for
+example a lab with several AS: run the scripts once per AS, each time with its nodes.
+
+| Answer        | Included nodes                                        |
+|---------------|-------------------------------------------------------|
+| (Enter)       | all                                                   |
+| `1-4` `1,3,7` | these, by number                                      |
+| `XRd1,VRP1`   | these, by name                                        |
+| `!5-7`        | all except these. The `!` applies to the whole answer |
+
+If a selected node is not supported by the script, it asks whether to ignore these nodes
+or to stop. Nodes that are not included or ignored are never contacted.
 
 Adding a kind
 -------------
@@ -41,6 +59,7 @@ import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -165,12 +184,6 @@ def load_credentials(lab_dir: Path) -> dict:
     return credentials
 
 
-def load_short_names(lab_dir: Path) -> dict:
-    """Read {container name: node name in the *.clab.yml} from topology-data.json."""
-    data = json.loads((lab_dir / "topology-data.json").read_text())
-    return {node["longname"]: short for short, node in data["nodes"].items()}
-
-
 def load_topology(lab_dir: Path, running: set) -> tuple:
     """
     Read topology-data.json and return (nodes, links).
@@ -193,6 +206,129 @@ def load_topology(lab_dir: Path, running: set) -> tuple:
             continue
         links.append(tuple(ends))
     return nodes, links
+
+
+@dataclass
+class Lab:
+    """
+    The lab in the current directory with the selection of the user.
+
+    nodes: {short name: {"name": container name, "kind": kind}}, the nodes to work on
+    links: links between two of these nodes, see load_topology()
+    border_links: links from one of these nodes to a node that is not included
+    all_nodes, all_links: the same for the whole lab, whatever was selected. Use these to
+        number something, so that the numbers do not depend on the selection.
+    """
+    directory: Path
+    credentials: dict
+    nodes: dict
+    links: list
+    border_links: list
+    all_nodes: dict
+    all_links: list
+
+
+def parse_selection(answer: str, names: list) -> tuple:
+    """
+    Evaluate an answer like `1-3,XRd1` or `!4` and return (selected names, wrong items).
+
+    A leading `!` selects everything except the listed items.
+    """
+    exclude = answer.startswith("!")
+    listed = set()
+    wrong = []
+    for item in filter(None, re.split(r"[,\s]+", answer)):
+        if exclude:
+            item = item.lstrip("!")
+        numbers = re.fullmatch(r"([0-9]+)(?:-([0-9]+))?", item)
+        # Names first, as they may look like a number or a range
+        if item in names:
+            listed.add(item)
+        elif numbers:
+            first, last = int(numbers[1]), int(numbers[2] or numbers[1])
+            if 1 <= first <= last <= len(names):
+                listed.update(names[first - 1:last])
+            else:
+                wrong.append(item)
+        elif item:
+            wrong.append(item)
+    if exclude and not listed:
+        return [], wrong
+    return [name for name in names if (name in listed) != exclude], wrong
+
+
+def ask_selection(question: str, names: list, default: list = None) -> list:
+    """Ask for some of the names. Without a default an answer is needed."""
+    while True:
+        answer = input(f"{question} (e.g. 1-3,5 or names, !4 for all except 4)"
+                       f"{' [default all]' if default else ''}: ").strip()
+        if not answer and default:
+            return default
+        selected, wrong = parse_selection(answer, names)
+        if selected and not wrong:
+            return selected
+        print(f"⚠️ Not in the list: {', '.join(wrong)}" if wrong else "⚠️ Please select something")
+
+
+def select_nodes(nodes: dict, kinds) -> dict:
+    """
+    Ask which nodes to include and return the supported ones of them.
+
+    Exits if the user does not want to ignore unsupported nodes, or if no node is left.
+    """
+    print("🖥️ Nodes in this lab:")
+    for number, (name, node) in enumerate(nodes.items(), 1):
+        note = "" if node["kind"] in kinds else ", not supported by this script"
+        print(f"  {number}) {name} ({node['kind']}{note})")
+    names = ask_selection("Which nodes shall be included?", list(nodes), list(nodes))
+
+    supported = {name: nodes[name] for name in names if nodes[name]["kind"] in kinds}
+    unsupported = [name for name in names if name not in supported]
+    if not supported:
+        sys.exit("❌ None of these nodes is supported by this script, nothing was changed.")
+    if unsupported:
+        print(f"\n⚠️ Not supported by this script: {', '.join(unsupported)}")
+        answer = input("Ignore these nodes and continue with the others? (y/N): ")
+        if answer.strip().lower() != "y":
+            sys.exit("Stopped by user, nothing was changed.")
+    print(f"➡️ Working on {len(supported)} of {len(nodes)} nodes: {', '.join(supported)}\n")
+    return supported
+
+
+def select_lab(kinds) -> Lab:
+    """
+    Read the lab in the current directory and ask which nodes to include.
+
+    kinds: the Containerlab kinds that the script supports
+    """
+    inspected = run_containerlab_inspect()
+    directory = lab_directory(inspected[0])
+    running = {node["name"] for node in inspected if node["state"] == "running"}
+    all_nodes, all_links = load_topology(directory, running)
+    if not all_nodes:
+        sys.exit("❌ No running nodes found")
+    nodes = select_nodes(all_nodes, kinds)
+
+    # Number of ends on the selected nodes -> links
+    by_ends = {0: [], 1: [], 2: []}
+    for link in all_links:
+        by_ends[sum(node in nodes for node, _ in link)].append(link)
+    return Lab(
+        directory=directory,
+        credentials=load_credentials(directory),
+        nodes=nodes,
+        links=by_ends[2],
+        border_links=by_ends[1],
+        all_nodes=all_nodes,
+        all_links=all_links,
+    )
+
+
+def link_name(nodes: dict, link: tuple) -> str:
+    """Return `<node> <interface> ↔ <node> <interface>` with the interface names of the devices."""
+    return " ↔ ".join(
+        f"{node} {device_interface(nodes[node]['kind'], iface)}" for node, iface in link
+    )
 
 
 def device_interface(kind: str, interface: str) -> str:

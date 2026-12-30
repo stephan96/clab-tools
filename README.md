@@ -19,6 +19,9 @@
 | [xnetter.md](documentation/xnetter.md) | Configure IPv4 and IPv6 addresses and descriptions on all links | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
 | [xrd-host-sysctl.md](documentation/xrd-host-sysctl.md) | Kernel settings of the container host for labs with many XRd nodes | Linux host with Cisco XRd |
 
+# Node selection
+
+All scripts except those for Fortinet start with the list of nodes and ask which ones to include. This way a lab can have several AS: configure IGP, LDP and BGP on the nodes 1-4 first, then run the scripts again for the nodes 5-7. OSPF and LDP are only enabled on links between included nodes. See [clab_common.md](documentation/clab_common.md) for the possible answers.
 
 # License
 

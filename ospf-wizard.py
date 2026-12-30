@@ -20,7 +20,11 @@ SUPPORTED KINDS
 cisco_xrd, cisco_c8000v, cisco_csr1000v, cisco_vios, huawei_vrp,
 juniper_vjunosrouter, nokia_srlinux
 
-Nodes of any other kind are skipped, and so are the links to them.
+The script asks which nodes to include. If a selected node is of any other kind, it asks
+whether to ignore it or to stop. See clab_common.md, "Node selection".
+
+OSPF is only enabled on links between two included nodes. Links to other nodes get no
+OSPF, e.g. those between two AS or OSPF domains. The script lists these links.
 
 ROUTER CATEGORIES
 -----------------
@@ -63,7 +67,8 @@ There is no redistribution between the processes, except for the own loopback.
 
 FULL FALLBACK
 -------------
-Process 1 / area OSPF_AREA_CORE on all routers and links, whatever their names are.
+Process 1 / area OSPF_AREA_CORE on all included routers and the links between them,
+whatever their names are.
 Either selected at the start (mode b), or offered in mode a if no router matches a
 category.
 
@@ -124,12 +129,10 @@ from clab_common import (
     categorize_router,
     configure_nodes,
     device_interface,
-    lab_directory,
-    load_credentials,
-    load_topology,
+    link_name,
     loopback_addresses,
     read_nodes,
-    run_containerlab_inspect,
+    select_lab,
 )
 
 # Define Areas to be used per network region
@@ -307,8 +310,6 @@ def plan_ospf(topology: dict, links: list, fallback: bool) -> dict:
         }
 
     for ends in links:
-        if any(node not in routers for node, _ in ends):
-            continue
         names = [node for node, _ in ends]
         ifaces = [device_interface(routers[node]["kind"], interface) for node, interface in ends]
         pid = 1 if fallback else link_process(*(routers[name]["category"] for name in names))
@@ -378,21 +379,13 @@ def main():
     welcome_screen()
 
     # --- Read the lab ---
-    inspected = run_containerlab_inspect()
-    lab_dir = lab_directory(inspected[0])
-    running = {node["name"] for node in inspected if node["state"] == "running"}
-    topology, links = load_topology(lab_dir, running)
-    for name in [name for name, node in topology.items() if node["kind"] not in KINDS]:
-        print(f"⏭️ Skipping {name} ({topology[name]['kind']}): kind not supported")
-        del topology[name]
-    if not topology:
-        print("⚠️ No supported nodes found")
-        return
+    lab = select_lab(KINDS)
+    topology, credentials = lab.nodes, lab.credentials
 
     # --- Ask upfront which mode to run ---
     print("Select OSPF configuration mode:")
     print("  a) Rule-based allocation (with automatic fallback if no known categories are found)")
-    print("  b) Full fallback (all routers OSPF 1, Area 0)")
+    print("  b) Full fallback (all included routers OSPF 1, Area 0)")
     fallback = input("Choose mode (a/b): ").strip().lower() == "b"
 
     if not fallback and all(categorize_router(name) == "other" for name in topology):
@@ -404,7 +397,7 @@ def main():
         fallback = True
 
     # --- Plan ---
-    routers = plan_ospf(topology, links, fallback)
+    routers = plan_ospf(topology, lab.links, fallback)
     for name in [name for name, router in routers.items() if not router["processes"]]:
         print(f"🚫 Skipping {name} (category {routers[name]['category']}, no OSPF links)")
         del routers[name]
@@ -421,7 +414,6 @@ def main():
         sys.exit(1 if failed else 0)
 
     print(f"\n🔍 Reading the loopbacks of {len(routers)} routers...")
-    credentials = load_credentials(lab_dir)
     router_ids = read_nodes(routers, credentials, read_router_id)
     for name, rid in router_ids.items():
         if rid:
@@ -435,6 +427,10 @@ def main():
         print_plan(routers)
         sys.exit("❌ Duplicate router IDs, nothing was changed. Run loop-the-loop.py first.")
     print_plan(routers)
+    if lab.border_links:
+        print("\n🚧 No OSPF on the links to nodes that are not included:")
+        for link in lab.border_links:
+            print(f"   {link_name(lab.all_nodes, link)}")
     for name in failed:
         print(f"⏭️ {name} will not be configured, see above")
 

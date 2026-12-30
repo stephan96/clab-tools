@@ -18,7 +18,11 @@ SUPPORTED KINDS
 cisco_xrd, cisco_c8000v, cisco_csr1000v, cisco_vios, huawei_vrp,
 juniper_vjunosrouter, nokia_srlinux
 
-Nodes of any other kind are skipped, and so are the links to them.
+The script asks which nodes to include. If a selected node is of any other kind, it asks
+whether to ignore it or to stop. See clab_common.md, "Node selection".
+
+OSPF is only enabled on links between two included nodes. Links to other nodes get no
+OSPF, e.g. those between two AS or OSPF domains. The script lists these links.
 
 ROUTER CATEGORIES
 -----------------
@@ -61,7 +65,8 @@ There is no redistribution between the processes, except for the own loopback.
 
 FULL FALLBACK
 -------------
-Process 1 / area OSPF_AREA_CORE on all routers and links, whatever their names are.
+Process 1 / area OSPF_AREA_CORE on all included routers and the links between them,
+whatever their names are.
 Either selected at the start (mode b), or offered in mode a if no router matches a
 category.
 

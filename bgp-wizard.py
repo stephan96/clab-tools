@@ -19,7 +19,11 @@ Supported kinds
 ---------------
 cisco_xrd, huawei_vrp
 
-The lab must consist of these kinds only. The script stops if it finds any other node.
+The script asks which nodes to include. If a selected node is of any other kind, it asks
+whether to ignore it or to stop. See clab_common.md, "Node selection".
+
+All sessions are between included nodes. For a lab with several AS run the script once per
+AS, each time with the nodes and the number of this AS.
 
 Router roles
 ------------
@@ -48,7 +52,7 @@ a) Route reflector hierarchy: every router peers with all route reflectors of it
    see the table above. The `crr*` have a full mesh. Which routers are directly
    connected does not matter. Routers without a peer, e.g. `ce*`, are skipped. If no
    router has a peer, the flat network is offered.
-b) Flat network: one route reflector, all other routers are its clients, whatever their
+b) Flat network: one route reflector, all other included routers are its clients, whatever their
    names are. The script shows the routers with their links and asks which one shall be
    the route reflector. There are no sessions between the clients. If there are `ce*`
    routers, the script asks whether to include them.
@@ -81,7 +85,7 @@ Change these constants in the script if needed:
 
 Existing BGP configuration
 --------------------------
-At the start the script checks whether any router already has BGP. If so, it lists them
+At the start the script checks whether any included router already has BGP. If so, it lists them
 and asks whether to proceed or stop.
 
 The script only adds configuration. Running it again without changes is fine. If the
@@ -124,12 +128,9 @@ from pathlib import Path
 from clab_common import (
     configure_nodes,
     device_interface,
-    lab_directory,
-    load_credentials,
-    load_topology,
     loopback_addresses,
     read_nodes,
-    run_containerlab_inspect,
+    select_lab,
     show,
 )
 
@@ -469,24 +470,12 @@ def main():
     print("This tool configures hierarchical iBGP on your Containerlab routers.\n")
 
     # --- Read the lab ---
-    inspected = run_containerlab_inspect()
-    lab_dir = lab_directory(inspected[0])
-    running = {node["name"] for node in inspected if node["state"] == "running"}
-    topology, links = load_topology(lab_dir, running)
-    if not topology:
-        print("⚠️ No running nodes found")
-        return
-    unsupported = [
-        f"{name} ({node['kind']})" for name, node in topology.items() if node["kind"] not in KINDS
-    ]
-    if unsupported:
-        sys.exit(f"❌ The lab must consist of {' and '.join(KINDS)} nodes only. "
-                 f"Not supported: {', '.join(unsupported)}. Nothing was changed.")
-    routers = {name: {**node, "role": router_role(name)} for name, node in topology.items()}
+    lab = select_lab(KINDS)
+    credentials = lab.credentials
+    routers = {name: {**node, "role": router_role(name)} for name, node in lab.nodes.items()}
 
     # --- Read the routers ---
     print(f"🔍 Reading loopbacks and BGP of {len(routers)} routers...")
-    credentials = load_credentials(lab_dir)
     results = read_nodes(routers, credentials, read_router)
     failed = [name for name, result in results.items() if not result]
     routers = {name: {**routers[name], **result} for name, result in results.items() if result}
@@ -535,7 +524,7 @@ def main():
     # --- Plan ---
     reflector = None
     if flat and len(routers) > 1:
-        print_topology(routers, links)
+        print_topology(routers, lab.links)
         reflector = ask_reflector(routers)
     plan_bgp(routers, reflector)
     if not flat:

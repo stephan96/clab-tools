@@ -28,17 +28,21 @@ Supported kinds
 | nokia_srlinux        | no  |                          |
 
 Nokia SR Linux is not supported, because the simulated data center switches
-(7220 IXR-D/H) have no MPLS. Nodes of any other kind are skipped as well. LDP is not
-enabled on the links to these nodes, they keep on forwarding plain IP.
+(7220 IXR-D/H) have no MPLS. LDP is not enabled on the links to such nodes, they keep on
+forwarding plain IP.
+
+The script asks which nodes to include. If a selected node is of any other kind, it asks
+whether to ignore it or to stop. See clab_common.md, "Node selection".
 
 Which links get LDP
 -------------------
 The OSPF interfaces are read from the devices. A link gets LDP if
 
-1. both ends are supported nodes, and
+1. both ends are included nodes, and
 2. both ends run OSPF on it, in whatever process.
 
-Links without OSPF, e.g. to customer routers (ce*), get no LDP. On Cisco IOS/IOS-XE
+Links to nodes that are not included, e.g. in another AS, get no LDP, even if they run
+OSPF. Neither do links without OSPF, e.g. to customer routers (ce*). On Cisco IOS/IOS-XE
 and Huawei VRP OSPF is only recognized if it is enabled in the interface
 configuration, as ospf-wizard.py does it, and not by `network` statements.
 
@@ -88,12 +92,10 @@ from clab_common import (
     configure_nodes,
     device_interface,
     interface_lines,
-    lab_directory,
-    load_credentials,
-    load_topology,
+    link_name,
     loopback_addresses,
     read_nodes,
-    run_containerlab_inspect,
+    select_lab,
     show,
 )
 
@@ -204,16 +206,17 @@ def plan_links(topology: dict, routers: dict, links: list) -> int:
     Add the links that get LDP to `links` of the routers and return their number.
 
     topology: all running nodes, routers: the ones that can be configured
+    links: all links of the included nodes
     """
     count = 0
     for ends in links:
         (a, a_iface), (b, b_iface) = [
             (node, device_interface(topology[node]["kind"], iface)) for node, iface in ends
         ]
-        name = f"{a} {a_iface} ↔ {b} {b_iface}"
+        name = link_name(topology, ends)
         without = [node for node in (a, b) if node not in routers]
         if without:
-            print(f"   {name}: no LDP, not possible on {', '.join(without)}")
+            print(f"   {name}: no LDP, not included or not readable: {', '.join(without)}")
             continue
         without = [
             node for node, iface in ((a, a_iface), (b, b_iface))
@@ -243,23 +246,11 @@ def build_commands(conn, router: dict) -> tuple:
 
 def main():
     # 1) Read the lab
-    inspected = run_containerlab_inspect()
-    lab_dir = lab_directory(inspected[0])
-    running = {node["name"] for node in inspected if node["state"] == "running"}
-    topology, links = load_topology(lab_dir, running)
-    supported = {}
-    for name, node in topology.items():
-        if node["kind"] in KINDS:
-            supported[name] = node
-        else:
-            print(f"⏭️ Skipping {name} ({node['kind']}): LDP not supported")
-    if not supported:
-        print("⚠️ No supported nodes found")
-        return
+    lab = select_lab(KINDS)
+    supported, credentials = lab.nodes, lab.credentials
 
     # 2) Read loopbacks and OSPF interfaces
     print(f"🔍 Reading loopbacks and OSPF interfaces of {len(supported)} routers...")
-    credentials = load_credentials(lab_dir)
     results = read_nodes(supported, credentials, read_router)
     routers = {
         name: {**supported[name], **result, "links": []}
@@ -269,7 +260,7 @@ def main():
 
     # 3) Plan
     print("\n🔎 Planned LDP links:")
-    count = plan_links(topology, routers, links)
+    count = plan_links(lab.all_nodes, routers, lab.links + lab.border_links)
     targets = [router for router in routers.values() if router["links"]]
     if not targets:
         print("\n⚠️ No links for LDP found. Is OSPF configured? See ospf-wizard.py")

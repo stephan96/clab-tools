@@ -13,22 +13,26 @@ This script automates configuration backup for network labs created with
 [Containerlab](https://containerlab.dev/). It performs the following steps:
 
 1. Runs `containerlab inspect` in the current lab directory.
-2. Parses the device list, identifying Huawei VRP and Cisco XRd nodes.
+2. Asks which nodes to include. If a selected node is not supported, it asks whether to
+   ignore it or to stop. See clab_common.md, "Node selection".
 3. Connects via SSH to each device using [Scrapli](https://carlmontanari.github.io/scrapli/),
    executes the appropriate command to retrieve the running configuration, and saves
    it in the correct `config/` directory for each node.
 4. Creates a backup of the lab's `.clab.yml` topology file.
-5. Inserts a `startup-config` entry for each device, pointing to the saved configuration file.
+5. Inserts a `startup-config` entry for each saved device, pointing to the saved
+   configuration file. An existing entry is kept.
+
+Nodes that are not included, ignored or cannot be read keep their old backup and topology
+entry, if any. The exit code is 1 if any node failed or if you stop the script, so that
+clab_destroy.py asks before it destroys the lab.
 
 Supported Device Types
 ----------------------
+The credentials are read from `clab-<lab>/ansible-inventory.yml`.
+
 - **Huawei VRP**
-  - Username: `admin`
-  - Password: `admin`
   - Command: `display current-configuration`
 - **Cisco XRd**
-  - Username: `clab`
-  - Password: `clab@123`
   - Command: `show running-config`
 
 Requirements
@@ -37,6 +41,7 @@ Requirements
 - [Scrapli](https://pypi.org/project/scrapli/)
 - [PyYAML](https://pypi.org/project/PyYAML/)
 - Containerlab installed and working
+- `clab_common.py` in the same directory
 - SSH connectivity to all lab devices (container host must be able to resolve container names)
 
 Usage
@@ -62,127 +67,64 @@ Author
 Stephan Baenisch <stephan@baenisch.de>
 """
 
-import os
-import re
-import subprocess
-import yaml
-from scrapli import Scrapli
-from datetime import datetime
-from pathlib import Path
 import shutil
+import sys
+from pathlib import Path
 
-# Default credentials
-CREDENTIALS = {
-    "huawei_vrp": ("admin", "admin"),
-    "cisco_xrd": ("clab", "clab@123"),
-}
+import yaml
 
-# Commands to retrieve running config
-COMMANDS = {
+from clab_common import read_nodes, select_lab, show
+
+# kind -> command that shows the running configuration
+KINDS = {
     "huawei_vrp": "display current-configuration",
     "cisco_xrd": "show running-config",
 }
 
-def run_containerlab_inspect():
-    result = subprocess.run(
-        ["containerlab", "inspect"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"containerlab inspect failed:\n{result.stderr}")
-    return result.stdout
 
-def parse_containerlab_output(output):
-    devices = []
-    lines = output.splitlines()
-    for line in lines:
-        # Match table rows with first two columns filled
-        m = re.match(r"│\s*([^\|]+?)\s*│\s*([^\|]+?)\s*│", line)
-        if m:
-            name = m.group(1).strip()
-            kind = m.group(2).strip()
-            if kind in ("huawei_vrp", "cisco_xrd"):
-                devices.append({"name": name, "kind": kind})
-    return devices
+def read_config(conn, node: dict) -> str:
+    """Return the running configuration of one node."""
+    print(f"📡 Fetching config from {node['name']} ({node['kind']})...")
+    return show(conn, KINDS[node["kind"]])
 
 
-def scrapli_get_config(host, platform, username, password, command):
-    device = {
-        "host": host,
-        "auth_username": username,
-        "auth_password": password,
-        "auth_strict_key": False,
-        "platform": platform,
-    }
-    conn = Scrapli(**device)
-    conn.open()
-    result = conn.send_command(command)
-    conn.close()
-    return result.result
+def save_config(lab_dir: Path, name: str, config: str):
+    """Write the configuration to `clab-<lab>/<node>/config/<node>.cfg`."""
+    cfg_file = lab_dir / name / "config" / f"{name}.cfg"
+    cfg_file.parent.mkdir(parents=True, exist_ok=True)
+    cfg_file.write_text(config)
+    print(f"✅ Saved config to {cfg_file}")
 
-def platform_mapping(kind):
-    if kind == "huawei_vrp":
-        return "huawei_vrp"
-    elif kind == "cisco_xrd":
-        return "cisco_iosxr"
-    else:
-        raise ValueError(f"Unsupported kind: {kind}")
 
-def update_topology_file(lab_folder, devices):
-    yml_file = next(Path(lab_folder).glob("*.clab.yml"))
-    backup_file = yml_file.with_name(f"{yml_file.name}.bak")
-    shutil.copy(yml_file, backup_file)
+def update_topology_file(lab_dir: Path, names: list):
+    """Back up the *.clab.yml and add a `startup-config` for the nodes without one."""
+    yml_file = next(lab_dir.parent.glob("*.clab.yml"))
+    shutil.copy(yml_file, yml_file.with_name(f"{yml_file.name}.bak"))
 
-    with open(yml_file) as f:
-        topology = yaml.safe_load(f)
+    topology = yaml.safe_load(yml_file.read_text())
+    for name in names:
+        node = topology["topology"]["nodes"][name]
+        node.setdefault("startup-config", f"./{lab_dir.name}/{name}/config/{name}.cfg")
+    yml_file.write_text(yaml.dump(topology, sort_keys=False))
 
-    for dev in devices:
-        short_name = dev["short_name"]
-        kind = dev["kind"]
-        cfg_path = f"./clab-{Path(lab_folder).name}/{short_name}/config/{short_name}.cfg"
-        if "startup-config" not in topology["topology"]["nodes"][short_name]:
-            topology["topology"]["nodes"][short_name]["startup-config"] = cfg_path
-
-    with open(yml_file, "w") as f:
-        yaml.dump(topology, f, sort_keys=False)
 
 def main():
-    lab_folder = Path.cwd()
-    lab_name = lab_folder.name
+    lab = select_lab(KINDS)
+    if len(lab.nodes) < len(lab.all_nodes):
+        print("⚠️ The configurations of the other nodes are not backed up.")
 
-    print(f"🔍 Inspecting containerlab in {lab_folder}...")
-    output = run_containerlab_inspect()
-    devices = parse_containerlab_output(output)
+    configs = read_nodes(lab.nodes, lab.credentials, read_config)
+    saved = [name for name, config in configs.items() if config is not None]
+    for name in saved:
+        save_config(lab.directory, name, configs[name])
 
-    for dev in devices:
-        # Extract short name: remove "clab-<labname>-" prefix
-        short_name = dev["name"].replace(f"clab-{lab_name}-", "")
-        dev["short_name"] = short_name
+    if saved:
+        print("📝 Updating topology file...")
+        update_topology_file(lab.directory, saved)
+        print("✅ Topology file updated and backup created.")
+    if len(saved) < len(configs):
+        sys.exit(1)
 
-        host = dev["name"]  # Resolvable name
-        kind = dev["kind"]
-        platform = platform_mapping(kind)
-        username, password = CREDENTIALS[kind]
-        command = COMMANDS[kind]
-
-        cfg_dir = lab_folder / f"clab-{lab_name}" / short_name / "config"
-        cfg_dir.mkdir(parents=True, exist_ok=True)
-        cfg_file = cfg_dir / f"{short_name}.cfg"
-
-        print(f"📡 Fetching config from {dev['name']} ({kind})...")
-        try:
-            config_text = scrapli_get_config(host, platform, username, password, command)
-            cfg_file.write_text(config_text)
-            print(f"✅ Saved config to {cfg_file}")
-        except Exception as e:
-            print(f"❌ Failed to get config from {dev['name']}: {e}")
-
-    print("📝 Updating topology file...")
-    update_topology_file(lab_folder, devices)
-    print("✅ Topology file updated and backup created.")
 
 if __name__ == "__main__":
     main()
-

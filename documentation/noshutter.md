@@ -16,14 +16,15 @@ Supported kinds
 | juniper_vjunosrouter | ge-*, xe-*, et-*                | fxp0                  |
 | nokia_srlinux        | ethernet-*                      | mgmt0                 |
 
-Nodes of any other kind are skipped.
+The script asks which nodes to include. If a selected node is of any other kind, it asks
+whether to ignore it or to stop. See clab_common.md, "Node selection".
 
 Steps
 -----
 1. Run `containerlab inspect -f json`
-2. Parse node names and kinds
+2. Ask which nodes to include
 3. Read the credentials from `clab-<lab>/ansible-inventory.yml`
-4. For each supported node (in parallel):
+4. For each included node (in parallel):
    - Log in via SSH (scrapli)
    - List the interfaces and pick the data interfaces
    - Enable each one and set its description to `<interface> - tbc`

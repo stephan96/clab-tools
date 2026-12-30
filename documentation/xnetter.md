@@ -16,21 +16,27 @@ Supported kinds
 | juniper_vjunosrouter | eth1 -> ge-0/0/0                                   |
 | nokia_srlinux        | e1-1 -> ethernet-1/1                               |
 
-Nodes of any other kind are not configured, but their links still get addresses
-and the supported end of such a link is configured.
+The script asks which nodes to include. If a selected node is of any other kind, it asks
+whether to ignore it or to stop. See clab_common.md, "Node selection".
+
+All links of the included nodes are configured, also those to nodes that are not included,
+e.g. between two AS. Of such a link only the end on the included node is configured. The
+addresses are always allocated for the whole lab, so they do not depend on the selection
+and the script can be run separately for each part of the lab.
 
 Steps
 -----
 1. Run `containerlab inspect -f json`
 2. Read the links from `clab-<lab>/topology-data.json`. Containerlab has already
    translated interface aliases of the *.clab.yml there (e.g. `Gi3` -> `eth2`)
-3. Read the credentials from `clab-<lab>/ansible-inventory.yml`
-4. For each link allocate the next /31 from 10.10.10.0/24 and map it to an
+3. Ask which nodes to include
+4. Read the credentials from `clab-<lab>/ansible-inventory.yml`
+5. For each link of the lab allocate the next /31 from 10.10.10.0/24 and map it to an
    IPv6 /127 by embedding the IPv4 address into the low 32 bits of fc00::
-5. Show the allocations and ask for confirmation
-6. Configure each node (in parallel): description `To neighbor <peer> <iface>`,
+6. Show the allocations of the included nodes and ask for confirmation
+7. Configure each included node (in parallel): description `To neighbor <peer> <iface>`,
    IPv4 and IPv6 address, no shutdown
-7. Commit and/or save the configuration
+8. Commit and/or save the configuration
 
 Addresses that are already configured on these interfaces are replaced.
 

@@ -18,12 +18,15 @@ Supported kinds
 ---------------
 cisco_xrd, huawei_vrp
 
-Nodes of any other kind are skipped.
+The script asks which nodes to include. If a selected node is of any other kind, it asks
+whether to ignore it or to stop. See clab_common.md, "Node selection".
+
+Only the included nodes are read and offered in the questions below.
 
 Adding a VPN
 ------------
 1. Address families: IPv4 (VPNv4), IPv6 (VPNv6) or both
-2. VPN ID, 1-255. The default is the lowest one that is free on all routers. Everything
+2. VPN ID, 1-255. The default is the lowest one that is free on all included routers. Everything
    else is derived from it, see below.
 3. VPN name, `VPN<ID>` by default
 4. Routers, by number or name and separated by commas. All by default.

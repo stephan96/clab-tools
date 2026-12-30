@@ -26,17 +26,21 @@ Supported kinds
 | nokia_srlinux        | no  |                          |
 
 Nokia SR Linux is not supported, because the simulated data center switches
-(7220 IXR-D/H) have no MPLS. Nodes of any other kind are skipped as well. LDP is not
-enabled on the links to these nodes, they keep on forwarding plain IP.
+(7220 IXR-D/H) have no MPLS. LDP is not enabled on the links to such nodes, they keep on
+forwarding plain IP.
+
+The script asks which nodes to include. If a selected node is of any other kind, it asks
+whether to ignore it or to stop. See clab_common.md, "Node selection".
 
 Which links get LDP
 -------------------
 The OSPF interfaces are read from the devices. A link gets LDP if
 
-1. both ends are supported nodes, and
+1. both ends are included nodes, and
 2. both ends run OSPF on it, in whatever process.
 
-Links without OSPF, e.g. to customer routers (ce*), get no LDP. On Cisco IOS/IOS-XE
+Links to nodes that are not included, e.g. in another AS, get no LDP, even if they run
+OSPF. Neither do links without OSPF, e.g. to customer routers (ce*). On Cisco IOS/IOS-XE
 and Huawei VRP OSPF is only recognized if it is enabled in the interface
 configuration, as ospf-wizard.py does it, and not by `network` statements.
 

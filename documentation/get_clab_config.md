@@ -11,22 +11,26 @@ This script automates configuration backup for network labs created with
 [Containerlab](https://containerlab.dev/). It performs the following steps:
 
 1. Runs `containerlab inspect` in the current lab directory.
-2. Parses the device list, identifying Huawei VRP and Cisco XRd nodes.
+2. Asks which nodes to include. If a selected node is not supported, it asks whether to
+   ignore it or to stop. See clab_common.md, "Node selection".
 3. Connects via SSH to each device using [Scrapli](https://carlmontanari.github.io/scrapli/),
    executes the appropriate command to retrieve the running configuration, and saves
    it in the correct `config/` directory for each node.
 4. Creates a backup of the lab's `.clab.yml` topology file.
-5. Inserts a `startup-config` entry for each device, pointing to the saved configuration file.
+5. Inserts a `startup-config` entry for each saved device, pointing to the saved
+   configuration file. An existing entry is kept.
+
+Nodes that are not included, ignored or cannot be read keep their old backup and topology
+entry, if any. The exit code is 1 if any node failed or if you stop the script, so that
+clab_destroy.py asks before it destroys the lab.
 
 Supported Device Types
 ----------------------
+The credentials are read from `clab-<lab>/ansible-inventory.yml`.
+
 - **Huawei VRP**
-  - Username: `admin`
-  - Password: `admin`
   - Command: `display current-configuration`
 - **Cisco XRd**
-  - Username: `clab`
-  - Password: `clab@123`
   - Command: `show running-config`
 
 Requirements
@@ -35,6 +39,7 @@ Requirements
 - [Scrapli](https://pypi.org/project/scrapli/)
 - [PyYAML](https://pypi.org/project/PyYAML/)
 - Containerlab installed and working
+- `clab_common.py` in the same directory
 - SSH connectivity to all lab devices (container host must be able to resolve container names)
 
 Usage

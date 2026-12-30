@@ -18,21 +18,27 @@ Supported kinds
 | juniper_vjunosrouter | eth1 -> ge-0/0/0                                   |
 | nokia_srlinux        | e1-1 -> ethernet-1/1                               |
 
-Nodes of any other kind are not configured, but their links still get addresses
-and the supported end of such a link is configured.
+The script asks which nodes to include. If a selected node is of any other kind, it asks
+whether to ignore it or to stop. See clab_common.md, "Node selection".
+
+All links of the included nodes are configured, also those to nodes that are not included,
+e.g. between two AS. Of such a link only the end on the included node is configured. The
+addresses are always allocated for the whole lab, so they do not depend on the selection
+and the script can be run separately for each part of the lab.
 
 Steps
 -----
 1. Run `containerlab inspect -f json`
 2. Read the links from `clab-<lab>/topology-data.json`. Containerlab has already
    translated interface aliases of the *.clab.yml there (e.g. `Gi3` -> `eth2`)
-3. Read the credentials from `clab-<lab>/ansible-inventory.yml`
-4. For each link allocate the next /31 from 10.10.10.0/24 and map it to an
+3. Ask which nodes to include
+4. Read the credentials from `clab-<lab>/ansible-inventory.yml`
+5. For each link of the lab allocate the next /31 from 10.10.10.0/24 and map it to an
    IPv6 /127 by embedding the IPv4 address into the low 32 bits of fc00::
-5. Show the allocations and ask for confirmation
-6. Configure each node (in parallel): description `To neighbor <peer> <iface>`,
+6. Show the allocations of the included nodes and ask for confirmation
+7. Configure each included node (in parallel): description `To neighbor <peer> <iface>`,
    IPv4 and IPv6 address, no shutdown
-7. Commit and/or save the configuration
+8. Commit and/or save the configuration
 
 Addresses that are already configured on these interfaces are replaced.
 
@@ -73,10 +79,7 @@ from clab_common import (
     configure_nodes,
     device_interface,
     junos_delete_addresses,
-    lab_directory,
-    load_credentials,
-    load_topology,
-    run_containerlab_inspect,
+    select_lab,
 )
 
 # ---------- CONFIG ----------
@@ -193,33 +196,28 @@ def build_commands(conn, node: dict) -> tuple:
 
 
 def main():
-    # 1) nodes, links and credentials
-    inspected = run_containerlab_inspect()
-    lab_dir = lab_directory(inspected[0])
-    running = {node["name"] for node in inspected if node["state"] == "running"}
-    nodes, links = load_topology(lab_dir, running)
-    if not links:
+    # 1) nodes and links
+    lab = select_lab(KINDS)
+
+    # 2) allocate addresses for all links of the lab, show those of the included nodes
+    ends_by_node = defaultdict(list)
+    print("🔢 Allocations:")
+    for net, *ends in allocate(lab.all_nodes, lab.all_links):
+        if not any(end["node"] in lab.nodes for end in ends):
+            continue
+        print(f" - link {net}:")
+        for end in ends:
+            note = "" if end["node"] in lab.nodes else " (not included, not configured)"
+            print(f"    {end['node']} {end['iface']} -> "
+                  f"{end['ipv4']}/{IPV4_PREFIXLEN} {end['ipv6']}/{IPV6_PREFIXLEN}{note}")
+            ends_by_node[end["node"]].append(end)
+    targets = [
+        {**node, "ends": ends_by_node[name]}
+        for name, node in lab.nodes.items() if name in ends_by_node
+    ]
+    if not targets:
         print("ℹ️ No links between running nodes found; exiting.")
         return
-    credentials = load_credentials(lab_dir)
-
-    # 2) allocate addresses and show them
-    allocations = allocate(nodes, links)
-    ends_by_node = defaultdict(list)
-    print("\n🔢 Allocations:")
-    for net, a, b in allocations:
-        print(f" - link {net}:")
-        for end in (a, b):
-            print(f"    {end['node']} {end['iface']} -> "
-                  f"{end['ipv4']}/{IPV4_PREFIXLEN} {end['ipv6']}/{IPV6_PREFIXLEN}")
-            ends_by_node[end["node"]].append(end)
-
-    targets = []
-    for node in ends_by_node:
-        if nodes[node]["kind"] in KINDS:
-            targets.append({**nodes[node], "ends": ends_by_node[node]})
-        else:
-            print(f"⏭️ Skipping {node} ({nodes[node]['kind']}): kind not supported")
 
     # 3) push configs to devices
     confirm = input("\nProceed to push these configs to devices? (y/N): ").strip().lower()
@@ -227,7 +225,7 @@ def main():
         print("Aborted by user.")
         return
 
-    configure_nodes(targets, credentials, build_commands)
+    configure_nodes(targets, lab.credentials, build_commands)
     print("\n✅ Done.")
 
 
