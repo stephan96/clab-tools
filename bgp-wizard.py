@@ -17,7 +17,7 @@ Overview
 
 Supported kinds
 ---------------
-cisco_xrd, huawei_vrp
+cisco_xrd, cisco_c8000v, huawei_vrp
 
 The script asks which nodes to include. If a selected node is of any other kind, it asks
 whether to ignore it or to stop. See clab_common.md, "Node selection".
@@ -59,7 +59,7 @@ b) Flat network: one route reflector, all other included routers are its clients
 
 What is configured
 ------------------
-- `bgp <AS>` with router-id, timers 30/90 and graceful restart, on Cisco also NSR
+- `bgp <AS>` with router-id, timers 30/90 and graceful restart, on Cisco IOS-XR also NSR
 - Address families of all sessions: IPv4 labeled-unicast (BGP-LU), VPNv4, VPNv6
 - The own loopback is announced in BGP-LU
 - A group per kind of session, e.g. `CHR-to-CRR`, with password, update source
@@ -68,6 +68,9 @@ What is configured
 - A description per neighbor: `To <node> with Loopback0 <address>`
 - Cisco IOS-XR: the route-policy `RP_BGPLU_Lo0` allocates labels for all loopbacks in
   LOOPBACK0_NET
+- Cisco IOS-XE: `send-label` in the address family IPv4 unicast is BGP-LU there. It
+  allocates labels for all routes in BGP, not only for LOOPBACK0_NET. `next-hop-self all`
+  is used, as `next-hop-self` alone does not change routes that are reflected.
 - Huawei VRP: `mpls lsr-id` and `mpls`, which are required for BGP-LU, and
   `undo policy vpn-target` on route reflectors to keep the VPN routes of the clients
 
@@ -272,6 +275,55 @@ def config_iosxr(router: dict) -> list:
     return lines
 
 
+def config_iosxe(router: dict) -> list:
+    asn, rid = router["asn"], router["rid"]
+    lines = [
+        f"router bgp {asn}",
+        f" bgp router-id {rid}",
+        " bgp log-neighbor-changes",
+        " bgp graceful-restart restart-time 120",
+        " bgp graceful-restart stalepath-time 360",
+        " bgp graceful-restart",
+        " timers bgp 30 90",
+        # Like on IOS-XR, a session only has the address families listed below
+        " no bgp default ipv4-unicast",
+    ]
+    for name in router["groups"]:
+        lines += [
+            f" neighbor {name} peer-group",
+            f" neighbor {name} remote-as {asn}",
+            f" neighbor {name} description {GROUPS[name]['description']}",
+            f" neighbor {name} password {BGP_PASSWORD}",
+            f" neighbor {name} update-source Loopback0",
+        ]
+    for peer in router["peers"]:
+        lines += [
+            f" neighbor {peer['rid']} peer-group {peer['group']}",
+            f" neighbor {peer['rid']} description To {peer['name']} with Loopback0 {peer['rid']}",
+        ]
+    for family in ("ipv4", "vpnv4", "vpnv6"):
+        lines.append(f" address-family {family}")
+        if family == "ipv4":
+            lines.append(f"  network {rid} mask 255.255.255.255")
+        else:
+            lines.append("  bgp nexthop trigger delay 0")
+        for name in router["groups"]:
+            # IOS-XR sends communities to iBGP peers by default, IOS-XE does not
+            lines.append(f"  neighbor {name} send-community both")
+            if family == "ipv4":
+                lines.append(f"  neighbor {name} send-label")
+            if GROUPS[name]["clients"]:
+                lines.append(f"  neighbor {name} route-reflector-client")
+            if GROUPS[name]["nhself"]:
+                # `all` includes reflected routes, like `ibgp policy out
+                # enforce-modifications` on IOS-XR
+                lines.append(f"  neighbor {name} next-hop-self all")
+        # A peer group cannot be activated, only its members
+        lines += [f"  neighbor {peer['rid']} activate" for peer in router["peers"]]
+        lines.append(" exit-address-family")
+    return lines
+
+
 def config_vrp(router: dict) -> list:
     asn, rid = router["asn"], router["rid"]
     lines = [
@@ -322,6 +374,10 @@ def config_vrp(router: dict) -> list:
 # added to an address family, except in the machine-to-machine mode.
 KINDS = {
     "cisco_xrd": {"show": "show running-config router bgp", "config": config_iosxr},
+    "cisco_c8000v": {
+        "show": "show running-config | section ^router bgp",
+        "config": config_iosxe,
+    },
     "huawei_vrp": {
         "show": "display current-configuration configuration bgp",
         "config": config_vrp,
@@ -541,7 +597,7 @@ def main():
     for name, router in routers.items():
         if ipaddress.ip_address(router["rid"]) not in ipaddress.ip_network(LOOPBACK0_NET):
             print(f"⚠️ {name}: {router['rid']} is not in LOOPBACK0_NET {LOOPBACK0_NET}, "
-                  "Cisco routers allocate no label for it")
+                  "Cisco IOS-XR routers allocate no label for it")
     for name in failed:
         print(f"⏭️ {name} will not be configured, see above")
 

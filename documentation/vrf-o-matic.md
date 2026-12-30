@@ -16,7 +16,7 @@ Overview
 
 Supported kinds
 ---------------
-cisco_xrd, huawei_vrp
+cisco_xrd, cisco_c8000v, huawei_vrp
 
 The script asks which nodes to include. If a selected node is of any other kind, it asks
 whether to ignore it or to stop. See clab_common.md, "Node selection".
@@ -45,6 +45,8 @@ What is configured
 ------------------
 - Cisco IOS-XR: `vrf`, the loopback in it, and in `router bgp` the VRF with
   `redistribute connected`
+- Cisco IOS-XE: `vrf definition`, the loopback in it, and in `router bgp` the address
+  families of the VRF with `redistribute connected`
 - Huawei VRP: `ip vpn-instance`, the loopback in it, and in `bgp` the VPN instance with
   `import-route direct`
 
@@ -85,6 +87,8 @@ Check the VPN with a ping from one loopback to another:
 
 - Cisco IOS-XR: `ping vrf VPN1 172.16.1.1 source Loopback101`,
   `ping vrf VPN1 fd00:1::1 source Loopback101`
+- Cisco IOS-XE: `ping vrf VPN1 172.16.1.1 source Loopback101`,
+  `ping vrf VPN1 ipv6 fd00:1::1 source Loopback101`
 - Huawei VRP: `ping -vpn-instance VPN1 -a 172.16.1.1 172.16.1.3`,
   `ping ipv6 vpn-instance VPN1 -a fd00:1::1 fd00:1::3`
 

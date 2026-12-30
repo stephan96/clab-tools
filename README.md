@@ -2,8 +2,8 @@
 
 | Documentation | Description | Supported platforms |
 |---|---|---|
-| [bgp-wiper.md](documentation/bgp-wiper.md) | Remove all BGP configuration | Cisco XRd; Huawei VRP |
-| [bgp-wizard.md](documentation/bgp-wizard.md) | Configure iBGP with route reflectors (BGP-LU, VPNv4, VPNv6), as a hierarchy or a flat network | Cisco XRd; Huawei VRP |
+| [bgp-wiper.md](documentation/bgp-wiper.md) | Remove all BGP configuration | Cisco XRd, C8000v; Huawei VRP |
+| [bgp-wizard.md](documentation/bgp-wizard.md) | Configure iBGP with route reflectors (BGP-LU, VPNv4, VPNv6), as a hierarchy or a flat network | Cisco XRd, C8000v; Huawei VRP |
 | [clab_common.md](documentation/clab_common.md) | Shared Python module of the scripts, not a script itself | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
 | [clab_destroy.md](documentation/clab_destroy.md) | Back up the configurations with get_clab_config.py, then destroy the lab | Cisco XRd; Huawei VRP |
 | [fortilic.md](documentation/fortilic.md) | Install and check FortiGate-VM licenses | Fortinet FortiGate |
@@ -18,7 +18,7 @@
 | [noshutter.md](documentation/noshutter.md) | Enable all interfaces and LLDP, except LLDP on the management port | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
 | [ospf-wiper.md](documentation/ospf-wiper.md) | Remove all OSPF configuration | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
 | [ospf-wizard.md](documentation/ospf-wizard.md) | Configure OSPF by router names, or one process on all links | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
-| [vrf-o-matic.md](documentation/vrf-o-matic.md) | Add or remove a L3VPN (VPNv4, VPNv6 or both) with a loopback in it | Cisco XRd; Huawei VRP |
+| [vrf-o-matic.md](documentation/vrf-o-matic.md) | Add or remove a L3VPN (VPNv4, VPNv6 or both) with a loopback in it | Cisco XRd, C8000v; Huawei VRP |
 | [xnetter.md](documentation/xnetter.md) | Configure IPv4 and IPv6 addresses and descriptions on all links | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
 | [xrd-host-sysctl.md](documentation/xrd-host-sysctl.md) | Kernel settings of the container host for labs with many XRd nodes | Linux host with Cisco XRd |
 

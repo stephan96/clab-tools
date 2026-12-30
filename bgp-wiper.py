@@ -8,7 +8,7 @@ running bgp-wizard.py with another route reflector, other node names or in anoth
 
 Supported kinds
 ---------------
-cisco_xrd, huawei_vrp
+cisco_xrd, cisco_c8000v, huawei_vrp
 
 The script asks which nodes to include. If a selected node is of any other kind, it asks
 whether to ignore it or to stop. See clab_common.md, "Node selection".
@@ -32,9 +32,10 @@ configured. This includes other neighbors, VRFs and address families:
 | Platform          | Removed                                                            |
 |-------------------|--------------------------------------------------------------------|
 | Cisco IOS-XR      | `router bgp <AS>`, also with `instance <name>`                     |
+| Cisco IOS-XE      | `router bgp <AS>`                                                  |
 | Huawei VRP        | `bgp <AS>`, also with `instance <name>`                            |
 
-In addition the route-policy `RP_BGPLU_Lo0` that bgp-wizard.py creates on Cisco.
+In addition the route-policy `RP_BGPLU_Lo0` that bgp-wizard.py creates on Cisco IOS-XR.
 
 What is kept
 ------------
@@ -43,8 +44,8 @@ What is kept
 - Any other route-policy
 - `mpls lsr-id` and `mpls` on Huawei VRP, as LDP uses them as well
 
-The save (Huawei VRP) covers the whole running configuration, so unsaved changes made by
-hand are saved as well. Cisco XRd persists the configuration with the commit.
+The save (Cisco IOS-XE, Huawei VRP) covers the whole running configuration, so unsaved
+changes made by hand are saved as well. Cisco XRd persists the configuration with the commit.
 
 A node that fails is reported and does not stop the others. The exit code is 1 if
 any node failed.
@@ -110,6 +111,23 @@ def wipe_iosxr(config: str) -> tuple:
     return processes, commands
 
 
+def wipe_iosxe(config: str) -> tuple:
+    section = re.search(r"^router bgp (\S+)\s*\n((?: .*\n?)*)", config, re.MULTILINE)
+    if not section:
+        return {}, []
+    # A neighbor has several lines and can be in several address families, and the same
+    # address can be in several VRFs. So count the distinct pairs of VRF and address.
+    neighbors = set()
+    vrf = None
+    for line in section.group(2).splitlines():
+        if match := re.match(r" address-family \S+(?: .*?\bvrf (\S+))?", line):
+            vrf = match.group(1)
+        elif match := re.match(r" +neighbor ([0-9.]+|[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*) ", line):
+            neighbors.add((vrf, match.group(1)))
+    process = section.group(1)
+    return {process: len(neighbors)}, [f"no router bgp {process}"]
+
+
 def wipe_vrp(config: str) -> tuple:
     processes = find_processes(config, "bgp", r" +peer [0-9A-Fa-f.:]+ as-number ")
     commands = [f"undo bgp {process}" for process in processes]
@@ -122,6 +140,7 @@ def wipe_vrp(config: str) -> tuple:
 # kind -> (command that shows the configuration, function that evaluates it)
 KINDS = {
     "cisco_xrd": ("show running-config", wipe_iosxr),
+    "cisco_c8000v": ("show running-config", wipe_iosxe),
     "huawei_vrp": ("display current-configuration", wipe_vrp),
 }
 

@@ -18,7 +18,7 @@ Overview
 
 Supported kinds
 ---------------
-cisco_xrd, huawei_vrp
+cisco_xrd, cisco_c8000v, huawei_vrp
 
 The script asks which nodes to include. If a selected node is of any other kind, it asks
 whether to ignore it or to stop. See clab_common.md, "Node selection".
@@ -47,6 +47,8 @@ What is configured
 ------------------
 - Cisco IOS-XR: `vrf`, the loopback in it, and in `router bgp` the VRF with
   `redistribute connected`
+- Cisco IOS-XE: `vrf definition`, the loopback in it, and in `router bgp` the address
+  families of the VRF with `redistribute connected`
 - Huawei VRP: `ip vpn-instance`, the loopback in it, and in `bgp` the VPN instance with
   `import-route direct`
 
@@ -87,6 +89,8 @@ Check the VPN with a ping from one loopback to another:
 
 - Cisco IOS-XR: `ping vrf VPN1 172.16.1.1 source Loopback101`,
   `ping vrf VPN1 fd00:1::1 source Loopback101`
+- Cisco IOS-XE: `ping vrf VPN1 172.16.1.1 source Loopback101`,
+  `ping vrf VPN1 ipv6 fd00:1::1 source Loopback101`
 - Huawei VRP: `ping -vpn-instance VPN1 -a 172.16.1.1 172.16.1.3`,
   `ping ipv6 vpn-instance VPN1 -a fd00:1::1 fd00:1::3`
 
@@ -129,6 +133,7 @@ FAMILY_NAMES = {"ipv4": "VPNv4", "ipv6": "VPNv6"}
 # `vrf`      a VRF, `rd_section` the part of the configuration with its RD
 # `binding`  the VRF of an interface
 # `bgp_vrf`  a VRF in BGP. `undo` with the matched line removes it.
+# `ldp`      LDP is in use
 # `global`, `vrf_family`, ...  commands in the order of COMMAND_ORDER, those with
 #            `family` in the name are sent per address family
 COMMAND_ORDER = (
@@ -163,6 +168,48 @@ KINDS = {
             "bgp": ["router bgp {asn}", "vrf {name}", "rd {rd}"],
             "bgp_family": ["address-family {family} unicast", "redistribute connected", "exit"],
             "bgp_end": ["root"],
+        },
+        "undo": "no",
+    },
+    "cisco_c8000v": {
+        "show": "show running-config",
+        "re": {
+            "bgp": r"router bgp (\d+(?:\.\d+)?)$",
+            "vrf": r"vrf definition (\S+)$",
+            "rd_section": r"vrf definition (\S+)$",
+            "rd": r" rd (\S+)$",
+            "loopback": r"interface Loopback(\d+)$",
+            "binding": r" vrf forwarding (\S+)$",
+            "bgp_vrf": r" address-family ipv[46] (?:unicast )?vrf (\S+)$",
+            # There is no section for LDP, it is enabled per interface
+            "ldp": r" mpls ip$",
+        },
+        "commands": {
+            "vrf": ["vrf definition {name}", "rd {rd}"],
+            "vrf_family": [
+                "address-family {family}",
+                "route-target export {rt}",
+                "route-target import {rt}",
+                "exit-address-family",
+            ],
+            "vrf_end": ["exit"],
+            "loopback": [
+                "interface Loopback{loopback}",
+                "description {name}",
+                "vrf forwarding {name}",
+            ],
+            "loopback_family": {
+                "ipv4": ["ip address {address} 255.255.255.255"],
+                "ipv6": ["ipv6 address {address}/{length}"],
+            },
+            "loopback_end": ["exit"],
+            "bgp": ["router bgp {asn}"],
+            "bgp_family": [
+                "address-family {family} vrf {name}",
+                "redistribute connected",
+                "exit-address-family",
+            ],
+            "bgp_end": ["exit"],
         },
         "undo": "no",
     },
@@ -228,6 +275,8 @@ def parse_config(config: str, patterns: dict) -> dict:
     vrf = None
     for line in config.splitlines():
         line = line.rstrip()
+        if re.match(patterns["ldp"], line):
+            found["ldp"] = True
         if line and not line.startswith((" ", "#", "!")):  # a new section
             section = line
             vrf = None
@@ -237,8 +286,6 @@ def parse_config(config: str, patterns: dict) -> dict:
                 found["vrfs"].setdefault(match.group(1), set())
             elif match := re.match(patterns["loopback"], line):
                 found["loopbacks"][int(match.group(1))] = None
-            elif re.match(patterns["ldp"], line):
-                found["ldp"] = True
         if section.startswith("interface "):
             if match := re.match(patterns["binding"], line):
                 found["interfaces"][section.split()[1]] = match.group(1)

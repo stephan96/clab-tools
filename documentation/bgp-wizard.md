@@ -15,7 +15,7 @@ Overview
 
 Supported kinds
 ---------------
-cisco_xrd, huawei_vrp
+cisco_xrd, cisco_c8000v, huawei_vrp
 
 The script asks which nodes to include. If a selected node is of any other kind, it asks
 whether to ignore it or to stop. See clab_common.md, "Node selection".
@@ -57,7 +57,7 @@ b) Flat network: one route reflector, all other included routers are its clients
 
 What is configured
 ------------------
-- `bgp <AS>` with router-id, timers 30/90 and graceful restart, on Cisco also NSR
+- `bgp <AS>` with router-id, timers 30/90 and graceful restart, on Cisco IOS-XR also NSR
 - Address families of all sessions: IPv4 labeled-unicast (BGP-LU), VPNv4, VPNv6
 - The own loopback is announced in BGP-LU
 - A group per kind of session, e.g. `CHR-to-CRR`, with password, update source
@@ -66,6 +66,9 @@ What is configured
 - A description per neighbor: `To <node> with Loopback0 <address>`
 - Cisco IOS-XR: the route-policy `RP_BGPLU_Lo0` allocates labels for all loopbacks in
   LOOPBACK0_NET
+- Cisco IOS-XE: `send-label` in the address family IPv4 unicast is BGP-LU there. It
+  allocates labels for all routes in BGP, not only for LOOPBACK0_NET. `next-hop-self all`
+  is used, as `next-hop-self` alone does not change routes that are reflected.
 - Huawei VRP: `mpls lsr-id` and `mpls`, which are required for BGP-LU, and
   `undo policy vpn-target` on route reflectors to keep the VPN routes of the clients
 

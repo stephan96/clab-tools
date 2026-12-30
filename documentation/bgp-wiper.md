@@ -6,7 +6,7 @@ running bgp-wizard.py with another route reflector, other node names or in anoth
 
 Supported kinds
 ---------------
-cisco_xrd, huawei_vrp
+cisco_xrd, cisco_c8000v, huawei_vrp
 
 The script asks which nodes to include. If a selected node is of any other kind, it asks
 whether to ignore it or to stop. See clab_common.md, "Node selection".
@@ -30,9 +30,10 @@ configured. This includes other neighbors, VRFs and address families:
 | Platform          | Removed                                                            |
 |-------------------|--------------------------------------------------------------------|
 | Cisco IOS-XR      | `router bgp <AS>`, also with `instance <name>`                     |
+| Cisco IOS-XE      | `router bgp <AS>`                                                  |
 | Huawei VRP        | `bgp <AS>`, also with `instance <name>`                            |
 
-In addition the route-policy `RP_BGPLU_Lo0` that bgp-wizard.py creates on Cisco.
+In addition the route-policy `RP_BGPLU_Lo0` that bgp-wizard.py creates on Cisco IOS-XR.
 
 What is kept
 ------------
@@ -41,8 +42,8 @@ What is kept
 - Any other route-policy
 - `mpls lsr-id` and `mpls` on Huawei VRP, as LDP uses them as well
 
-The save (Huawei VRP) covers the whole running configuration, so unsaved changes made by
-hand are saved as well. Cisco XRd persists the configuration with the commit.
+The save (Cisco IOS-XE, Huawei VRP) covers the whole running configuration, so unsaved
+changes made by hand are saved as well. Cisco XRd persists the configuration with the commit.
 
 A node that fails is reported and does not stop the others. The exit code is 1 if
 any node failed.
