@@ -114,26 +114,14 @@ REQUIREMENTS
 - Scrapli (`pip install scrapli scrapli-community`)
 - PyYAML (`pip install pyyaml`)
 - Containerlab installed and working
-- `clab_common.py` in the same directory
+- `clab_common.py` and `igp_common.py` in the same directory
 
 AUTHOR
 ------
 Stephan
 """
 
-import ipaddress
-import sys
-
-from clab_common import (
-    PLATFORMS,
-    categorize_router,
-    configure_nodes,
-    device_interface,
-    link_name,
-    loopback_addresses,
-    read_nodes,
-    select_lab,
-)
+from igp_common import run_wizard
 
 # Define Areas to be used per network region
 OSPF_AREA_CORE = "0.0.0.0"
@@ -142,21 +130,6 @@ OSPF_AREA_ACCESS = "0.0.0.0"
 
 # OSPF process -> area
 AREAS = {1: OSPF_AREA_CORE, 10: OSPF_AREA_DISTRIBUTION, 100: OSPF_AREA_ACCESS}
-
-# Categories at both ends of a link -> OSPF process, in any order
-LINK_PROCESS = {
-    ("crr", "crr"): 1,
-    ("crr", "c"): 1,
-    ("crr", "s"): 1,
-    ("c", "c"): 1,
-    ("c", "s"): 1,
-    ("s", "s"): 1,
-    ("crr", "d"): 10,
-    ("c", "d"): 10,
-    ("d", "d"): 10,
-    ("d", "a"): 10,
-    ("a", "a"): 100,
-}
 
 # Configuration commands per platform.
 # `process`       for each OSPF process, with {pid}, {area}, {rid}
@@ -289,161 +262,18 @@ def welcome_screen():
     print("This tool helps you configure OSPF on your Containerlab routers.\n")
 
 
-def link_process(category_a: str, category_b: str):
-    """Return the OSPF process of a link between two categories, None for no OSPF."""
-    return LINK_PROCESS.get((category_a, category_b)) or LINK_PROCESS.get((category_b, category_a))
-
-
-def plan_ospf(topology: dict, links: list, fallback: bool) -> dict:
-    """
-    Decide which OSPF processes and interfaces each router gets.
-
-    Returns {short name: router}, a router being the node with these additional keys:
-    category: router category
-    processes: sorted list of OSPF processes
-    links: [{"iface", "peer", "peer_iface", "pid" (None for no OSPF)}, ...]
-    """
-    routers = {}
-    for name, node in topology.items():
-        routers[name] = {
-            **node, "category": categorize_router(name), "processes": set(), "links": []
-        }
-
-    for ends in links:
-        names = [node for node, _ in ends]
-        ifaces = [device_interface(routers[node]["kind"], interface) for node, interface in ends]
-        pid = 1 if fallback else link_process(*(routers[name]["category"] for name in names))
-        for local, remote in ((0, 1), (1, 0)):
-            router = routers[names[local]]
-            router["links"].append({
-                "iface": ifaces[local], "peer": names[remote], "peer_iface": ifaces[remote],
-                "pid": pid,
-            })
-            if pid:
-                router["processes"].add(pid)
-
-    for router in routers.values():
-        router["processes"] = sorted(router["processes"])
-    return routers
-
-
-def read_router_id(conn, router: dict) -> str:
-    """Return the loopback IPv4 address of one router."""
-    for address in loopback_addresses(conn, router["kind"]):
-        if "." in address:
-            return str(ipaddress.IPv4Address(address))
-    raise RuntimeError("no loopback IPv4 address, run loop-the-loop.py first")
-
-
-def print_plan(routers: dict):
-    """Show the planned OSPF processes and interfaces of all routers."""
-    print("\n🔎 Planned OSPF allocations:")
-    for name, router in routers.items():
-        processes = ", ".join(map(str, router["processes"]))
-        print(f"- {name} ({router['kind']}) category={router['category']} "
-              f"RID={router['rid']} → processes {processes}")
-        print(f"   {PLATFORMS[router['kind']]['loopback']} → passive, announced in all processes")
-        for link in router["links"]:
-            pid = link["pid"]
-            ospf = f"OSPF {pid} area {AREAS[pid]}" if pid else "no OSPF"
-            print(f"   {link['iface']} → {ospf} → {link['peer']} {link['peer_iface']}")
-
-
-def build_commands(conn, router: dict) -> tuple:
-    """Return the commands that configure OSPF on one router, and a summary."""
-    spec = KINDS[router["kind"]]
-    lowest = router["processes"][0]
-    commands = []
-
-    def add(key: str, pid: int, **values):
-        ospf = "protocols ospf" if pid == lowest else f"routing-instances OSPF-{pid} protocols ospf"
-        for line in spec.get(key, []):
-            commands.append(
-                line.format(pid=pid, area=AREAS[pid], rid=router["rid"], ospf=ospf, **values)
-            )
-
-    for pid in router["processes"]:
-        add("process", pid)
-        add("loopback" if pid == lowest else "more_loopback", pid)
-    links = [link for link in router["links"] if link["pid"]]
-    for link in links:
-        if link["pid"] != lowest:
-            add("more_link", link["pid"], iface=link["iface"])
-        add("link", link["pid"], iface=link["iface"])
-
-    processes = ", ".join(map(str, router["processes"]))
-    return commands, f"OSPF {processes} on {len(links)} links configured (RID={router['rid']})"
+def template_values(router: dict, pid: int) -> dict:
+    """Return the area and, for Juniper, the configuration path of an OSPF process."""
+    lowest = pid == router["processes"][0]
+    return {
+        "area": AREAS[pid],
+        "ospf": "protocols ospf" if lowest else f"routing-instances OSPF-{pid} protocols ospf",
+    }
 
 
 def main():
     welcome_screen()
-
-    # --- Read the lab ---
-    lab = select_lab(KINDS)
-    topology, credentials = lab.nodes, lab.credentials
-
-    # --- Ask upfront which mode to run ---
-    print("Select OSPF configuration mode:")
-    print("  a) Rule-based allocation (with automatic fallback if no known categories are found)")
-    print("  b) Full fallback (all included routers OSPF 1, Area 0)")
-    fallback = input("Choose mode (a/b): ").strip().lower() == "b"
-
-    if not fallback and all(categorize_router(name) == "other" for name in topology):
-        answer = input("⚠️ No known router categories found. Configure OSPF process 1/area "
-                       f"{OSPF_AREA_CORE} on all routers and links? (y/N): ")
-        if answer.strip().lower() != "y":
-            print("Aborted by user, nothing was changed.")
-            return
-        fallback = True
-
-    # --- Plan ---
-    routers = plan_ospf(topology, lab.links, fallback)
-    for name in [name for name, router in routers.items() if not router["processes"]]:
-        print(f"🚫 Skipping {name} (category {routers[name]['category']}, no OSPF links)")
-        del routers[name]
-    failed = []
-    for name, router in routers.items():
-        if len(router["processes"]) > 1 and KINDS[router["kind"]].get("single_process"):
-            print(f"❌ {name} ({router['kind']}) needs the OSPF processes "
-                  f"{', '.join(map(str, router['processes']))}, but supports only one")
-            failed.append(name)
-    for name in failed:
-        del routers[name]
-    if not routers:
-        print("⚠️ No routers to configure")
-        sys.exit(1 if failed else 0)
-
-    print(f"\n🔍 Reading the loopbacks of {len(routers)} routers...")
-    router_ids = read_nodes(routers, credentials, read_router_id)
-    for name, rid in router_ids.items():
-        if rid:
-            routers[name]["rid"] = rid
-        else:
-            failed.append(name)
-            del routers[name]
-    if not routers:
-        sys.exit(1)
-    if len({router["rid"] for router in routers.values()}) != len(routers):
-        print_plan(routers)
-        sys.exit("❌ Duplicate router IDs, nothing was changed. Run loop-the-loop.py first.")
-    print_plan(routers)
-    if lab.border_links:
-        print("\n🚧 No OSPF on the links to nodes that are not included:")
-        for link in lab.border_links:
-            print(f"   {link_name(lab.all_nodes, link)}")
-    for name in failed:
-        print(f"⏭️ {name} will not be configured, see above")
-
-    confirm = input("\nProceed to push these configs to devices? (y/N): ")
-    if confirm.strip().lower() != "y":
-        print("Aborted by user, nothing was changed.")
-        return
-
-    # --- Apply configs ---
-    configure_nodes(list(routers.values()), credentials, build_commands)
-    if failed:
-        sys.exit(1)
-    print("\n✅ Done.")
+    run_wizard("OSPF", KINDS, template_values, lambda pid: f"OSPF {pid} area {AREAS[pid]}", "Area 0")
 
 
 if __name__ == "__main__":

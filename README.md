@@ -10,7 +10,10 @@
 | [get_clab_config.md](documentation/get_clab_config.md) | Save the running configurations and add them as startup-config to the topology file | Cisco XRd; Huawei VRP |
 | [get_forti_config.md](documentation/get_forti_config.md) | Save the running configurations via SSH. Better use get_forti_config_tftp.py | Fortinet FortiGate |
 | [get_forti_config_tftp.md](documentation/get_forti_config_tftp.md) | Save the running configurations via a local TFTP server | Fortinet FortiGate |
-| [lllegacy-labler.md](documentation/lllegacy-labler.md) | Configure MPLS with LDP on all links that run OSPF | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router |
+| [igp_common.md](documentation/igp_common.md) | Shared Python module of ospf-wizard.py and isis-wizard.py, not a script itself | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
+| [isis-wiper.md](documentation/isis-wiper.md) | Remove all IS-IS configuration | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
+| [isis-wizard.md](documentation/isis-wizard.md) | Configure IS-IS (IPv4, Level 2 only) by router names, or one process on all links | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
+| [lllegacy-labler.md](documentation/lllegacy-labler.md) | Configure MPLS with LDP on all links that run OSPF or IS-IS | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router |
 | [loop-the-loop.md](documentation/loop-the-loop.md) | Configure IPv4 and IPv6 loopback addresses | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
 | [noshutter.md](documentation/noshutter.md) | Enable all interfaces and LLDP, except LLDP on the management port | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
 | [ospf-wiper.md](documentation/ospf-wiper.md) | Remove all OSPF configuration | Cisco XRd, C8000v, CSR1000v, vIOS; Huawei VRP; Juniper vJunos-router; Nokia SR Linux |
@@ -21,7 +24,7 @@
 
 # Node selection
 
-All scripts except those for Fortinet start with the list of nodes and ask which ones to include. This way a lab can have several AS: configure IGP, LDP and BGP on the nodes 1-4 first, then run the scripts again for the nodes 5-7. OSPF and LDP are only enabled on links between included nodes. See [clab_common.md](documentation/clab_common.md) for the possible answers.
+All scripts except those for Fortinet start with the list of nodes and ask which ones to include. This way a lab can have several AS: configure IGP, LDP and BGP on the nodes 1-4 first, then run the scripts again for the nodes 5-7. OSPF, IS-IS and LDP are only enabled on links between included nodes. See [clab_common.md](documentation/clab_common.md) for the possible answers.
 
 # License
 

@@ -152,7 +152,8 @@ PLATFORMS = {
 
 # Errors that scrapli does not flag as failed on its own: "Parsing error:" and
 # "Error:" on SR Linux, "error:" on Junos and "% Failed to commit" on IOS-XR
-EXTRA_ERRORS = ["error:", "Error:", "Failed to commit"]
+# as well as a second IS-IS process with the same system ID on Cisco IOS
+EXTRA_ERRORS = ["error:", "Error:", "Failed to commit", "Duplicate system ID"]
 
 
 def run_containerlab_inspect() -> list:

@@ -112,7 +112,7 @@ REQUIREMENTS
 - Scrapli (`pip install scrapli scrapli-community`)
 - PyYAML (`pip install pyyaml`)
 - Containerlab installed and working
-- `clab_common.py` in the same directory
+- `clab_common.py` and `igp_common.py` in the same directory
 
 AUTHOR
 ------

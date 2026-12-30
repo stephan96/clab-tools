@@ -5,17 +5,18 @@ Configure MPLS with LDP on the routers of a Containerlab lab.
 
 Overview
 --------
-- Enables LDP on all links that run OSPF on both ends, see ospf-wizard.py.
+- Enables LDP on all links that run OSPF or IS-IS on both ends, see ospf-wizard.py and
+  isis-wizard.py.
 - Uses the loopback address as LDP router-id and transport address.
-- Enables the synchronization of OSPF and LDP on these links. While the LDP session
-  of a link is down, OSPF announces the maximum metric for it, so that no labeled
-  traffic is lost there.
+- Enables the synchronization of the IGP and LDP on these links. While the LDP session
+  of a link is down, OSPF and IS-IS announce the maximum metric for it, so that no
+  labeled traffic is lost there.
 - Shows the plan and asks for confirmation before anything is changed.
 - Commits and/or saves the configuration.
 
 Supported kinds
 ---------------
-| Containerlab kind    | LDP | OSPF-LDP synchronization |
+| Containerlab kind    | LDP | IGP-LDP synchronization  |
 |----------------------|-----|--------------------------|
 | cisco_xrd            | yes | yes                      |
 | cisco_c8000v         | yes | yes                      |
@@ -34,29 +35,31 @@ whether to ignore it or to stop. See clab_common.md, "Node selection".
 
 Which links get LDP
 -------------------
-The OSPF interfaces are read from the devices. A link gets LDP if
+The OSPF and IS-IS interfaces are read from the devices. A link gets LDP if
 
 1. both ends are included nodes, and
-2. both ends run OSPF on it, in whatever process.
+2. both ends run OSPF on it or both ends run IS-IS on it, in whatever process.
+
+If a link runs both, the synchronization is enabled for both.
 
 Links to nodes that are not included, e.g. in another AS, get no LDP, even if they run
-OSPF. Neither do links without OSPF, e.g. to customer routers (ce*). On Cisco IOS/IOS-XE
-and Huawei VRP OSPF is only recognized if it is enabled in the interface
+OSPF or IS-IS. Neither do links without an IGP, e.g. to customer routers (ce*). On Cisco
+IOS/IOS-XE and Huawei VRP OSPF is only recognized if it is enabled in the interface
 configuration, as ospf-wizard.py does it, and not by `network` statements.
 
 What is configured
 ------------------
-- Cisco IOS-XR: `mpls ldp` with router-id and interfaces, `mpls ldp sync` on the OSPF
-  interfaces
+- Cisco IOS-XR: `mpls ldp` with router-id and interfaces, `mpls ldp sync` on the
+  OSPF and IS-IS interfaces
 - Cisco IOS/IOS-XE: `mpls ldp router-id Loopback0 force`, `mpls ip` on the interfaces,
-  `mpls ldp sync` in the OSPF processes
+  `mpls ldp sync` in the OSPF and IS-IS processes
 - Huawei VRP: `mpls lsr-id`, `mpls` and `mpls ldp` globally and on the interfaces,
-  `ospf ldp-sync` on the interfaces
+  `ospf ldp-sync` and `isis ldp-sync` on the interfaces
 - Juniper: `family mpls` and `protocols ldp` for the interfaces, `protocols mpls
-  interface all`, `ldp-synchronization` on the OSPF interfaces
+  interface all`, `ldp-synchronization` on the OSPF and IS-IS interfaces
 
-The script only adds configuration, running it again is fine. ospf-wiper.py removes
-the synchronization together with OSPF, but LDP itself stays.
+The script only adds configuration, running it again is fine. ospf-wiper.py and
+isis-wiper.py remove the synchronization together with the IGP, but LDP itself stays.
 
 A node that fails is reported and does not stop the others. A node that cannot be
 read is not configured, and neither are its links on the other end. The exit code is
@@ -64,8 +67,8 @@ read is not configured, and neither are its links on the other end. The exit cod
 
 Usage
 -----
-1. Ensure the lab has addresses, loopbacks and OSPF:
-   noshutter.py, xnetter.py, loop-the-loop.py, ospf-wizard.py
+1. Ensure the lab has addresses, loopbacks and OSPF or IS-IS:
+   noshutter.py, xnetter.py, loop-the-loop.py, ospf-wizard.py or isis-wizard.py
 2. Run the script inside the Containerlab lab directory:
 
     ./lllegacy-labler.py
